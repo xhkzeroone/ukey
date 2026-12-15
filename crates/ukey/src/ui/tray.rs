@@ -6,8 +6,8 @@ use ksni::menu::{CheckmarkItem, RadioGroup, RadioItem, StandardItem};
 use ksni::{Icon, MenuItem, ToolTip};
 
 use crate::config::{Config, Method, Output, Style, ToggleKey};
-use crate::icon;
 use crate::state::Shared;
+use crate::ui::icon;
 
 pub struct UkeyTray {
     pub shared: Arc<Shared>,

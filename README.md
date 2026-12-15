@@ -2,7 +2,8 @@
 
 Bộ gõ tiếng Việt cho **KDE Plasma Wayland**, viết lại bằng Rust theo hướng đơn giản:
 một tiến trình chạy bằng quyền người dùng, do KWin tự khởi động qua giao thức `zwp_input_method_v1`.
-Không kernel module, không daemon root, không layout XKB riêng, không IBus/Fcitx.
+Không kernel module, không daemon root, không layout XKB riêng, không cần chạy IBus/Fcitx.
+Cũng chạy được trên Sway, Hyprland, labwc… (`zwp_input_method_v2`).
 
 Không dùng `unsafe` (`#![forbid(unsafe_code)]` ở mọi crate).
 
@@ -11,8 +12,20 @@ Không dùng `unsafe` (`#![forbid(unsafe_code)]` ở mọi crate).
 ```
 crates/
   ukey-engine/   Telex/VNI thuần Rust, không I/O, có test
-  ukey/          binary: Wayland input method + frontend D-Bus kiểu fcitx5 + server XIM
-                 + icon khay + cấu hình
+  ukey/src/
+    main.rs        khởi động các frontend theo cấu hình
+    config.rs      đọc/ghi ~/.config/ukey/config.toml
+    state.rs       trạng thái dùng chung (V/E, cấu hình, cửa sổ đang focus)
+    core/          phần dùng chung: phím → chữ cho một ô (session), phím chuyển V/E, gõ tắt
+    frontend/      mỗi đường đưa phím vào và chữ ra là một thư mục
+      wayland/     app Wayland: mod.rs (lõi gõ) + v1.rs (KWin) + v2.rs (wlroots)
+                   + keys.rs (xkb) + direct.rs, verify.rs (gõ trực tiếp)
+      fcitx5/      giả làm fcitx5 trên D-Bus
+      fcitx4/      giả làm fcitx 4 trên D-Bus
+      ibus/        giả làm portal của IBus trên D-Bus
+      xim/         server XIM cho app X11
+      bus.rs       phần chung của các frontend D-Bus
+    ui/            icon khay, KWin script theo dõi cửa sổ
   ukey/examples/xim_probe.rs   client XIM để thử server XIM đang chạy
 data/ukey.desktop            để KWin liệt kê ukey trong mục Virtual Keyboard
 data/config.example.toml     cấu hình mẫu có chú thích
@@ -54,9 +67,19 @@ Icon V/E sẽ hiện ở khay hệ thống.
 Chạy `ukey` trực tiếp trong terminal sẽ báo lỗi: KWin chỉ cấp giao thức input method
 cho tiến trình mà nó tự khởi động.
 
+### Sway, Hyprland, labwc… (wlroots)
+
+Các compositor này cấp `zwp_input_method_v2` cho bất kỳ client nào, nên chỉ cần chạy ukey sau khi
+compositor khởi động, ví dụ `exec ukey` trong cấu hình Sway hoặc `exec-once = ukey` của Hyprland.
+ukey tự nhận ra giao thức: có v1 (KWin) thì dùng v1, không thì dùng v2. Phím không dùng và phím
+BackSpace ukey tự gửi đi qua một bàn phím ảo (`zwp_virtual_keyboard_v1`), nên compositor phải có cả
+giao thức đó (wlroots có sẵn). Nếu đã có bộ gõ khác (fcitx5, ibus…) giữ input method, ukey báo lỗi
+và thoát.
+
 ## Cách đưa chữ vào ứng dụng
 
-Mọi thứ đi qua `zwp_input_method_context_v1`; KWin chuyển tiếp sang `text-input-v3` của ứng dụng.
+Trên KDE mọi thứ đi qua `zwp_input_method_context_v1`; KWin chuyển tiếp sang `text-input-v3` của
+ứng dụng (wlroots: `zwp_input_method_v2`, cùng cách làm bên dưới).
 Không có `sleep`: mọi chỗ phải chờ đều chờ app xác nhận qua `surrounding_text`.
 
 - **Gõ trực tiếp** (mặc định): chữ được chốt ngay. Khi từ đổi (`tiêng` → `tiếng`), ukey chỉ thay phần
@@ -110,6 +133,19 @@ Kiểm tra ai đang giữ tên: `busctl --user status org.fcitx.Fcitx5 | grep Co
 đang gõ; mất focus thì chốt từ nếu app nhận được (cờ `ClientUnfocusCommit`). Tắt bằng
 `fcitx-frontend = false` nếu muốn để fcitx5 thật phục vụ các app đó.
 
+## App dùng module fcitx 4 hoặc IBus
+
+Cùng cách trên, ukey còn giả làm:
+
+- **fcitx 4**: tên `org.fcitx.Fcitx-<số display>` (số lấy từ `DISPLAY`, thường là 0), cho app còn
+  nạp module `fcitx-gtk`/`fcitx-qt5` của fcitx 4 (app đóng gói cũ). Tắt bằng `fcitx4-frontend = false`.
+- **Portal của IBus**: tên `org.freedesktop.portal.IBus`, cho app flatpak dùng module IBus (flatpak
+  chỉ thấy portal, không thấy ibus-daemon). App thường cũng đi đường này nếu chạy với
+  `GTK_IM_MODULE=ibus IBUS_USE_PORTAL=1` (cần cài module IBus cho GTK/Qt). Đừng chạy ibus-daemon cùng
+  lúc. Tắt bằng `ibus-frontend = false`.
+
+Kiểm tra ai đang giữ tên: `busctl --user status org.freedesktop.portal.IBus | grep Comm`.
+
 ## App X11 chỉ biết XIM
 
 App X11 không có module GTK/Qt của fcitx5 (Java/JetBrains, Wine, xterm, Tk…) tìm server XIM theo
@@ -125,7 +161,8 @@ Tắt bằng `xim-frontend = false`. Thử server đang chạy:
 XMODIFIERS=@im=fcitx cargo run --example xim_probe -- nothing "tieengs "
 ```
 
-Hoặc chạy riêng server XIM (đã dừng ukey chính): `ukey --xim-only`.
+Hoặc chạy riêng các frontend D-Bus và XIM, không cần compositor (đã dừng ukey chính, hoặc trong một
+session bus riêng bằng `dbus-run-session`): `ukey --no-wayland`.
 
 ## Gõ tắt
 
@@ -147,7 +184,9 @@ vn = "Việt Nam"
 - XIM gõ trực tiếp không kiểm tra được chữ trước con trỏ: bấm chuột sang chỗ khác giữa một từ mà app
   không báo reset thì lần sửa kế tiếp có thể xóa nhầm.
 - Chromium/Electron chạy Wayland mà chưa bật `--enable-wayland-ime` không nhận được chữ.
-- Đổi `fcitx-frontend`, `xim-frontend`, `window-tracking`, `log-level` cần khởi động lại ukey.
+- Đổi `fcitx-frontend`, `fcitx4-frontend`, `ibus-frontend`, `xim-frontend`, `window-tracking`,
+  `log-level` cần khởi động lại ukey.
+- Wayland v2 (Sway, Hyprland…) mới thử bằng test, chưa thử trên compositor thật.
 - Sửa tay `config.toml` lúc ukey đang chạy: có hiệu lực khi đổi gì đó trên menu khay hoặc khởi động
   lại ukey. Menu khay chỉ ghi lại khóa vừa đổi, giữ nguyên chú thích và phần sửa tay.
 - Từ tiếng Anh trùng một âm tiết tiếng Việt hợp lệ không khôi phục được (`Rust` → `Rút`).

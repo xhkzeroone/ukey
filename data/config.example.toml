@@ -23,6 +23,13 @@ window-tracking = true
 # Đặt false nếu muốn chạy fcitx5 thật song song cho các app đó. Đọc lúc khởi động.
 fcitx-frontend = true
 
+# Giả làm fcitx 4 (org.fcitx.Fcitx-<display>) cho app còn nạp module fcitx 4. Đọc lúc khởi động.
+fcitx4-frontend = true
+
+# Giả làm portal của IBus (org.freedesktop.portal.IBus) cho app flatpak dùng module IBus,
+# và app chạy với IBUS_USE_PORTAL=1. Đặt false nếu dùng ibus thật. Đọc lúc khởi động.
+ibus-frontend = true
+
 # Làm server XIM tên "fcitx" (khớp XMODIFIERS=@im=fcitx) cho app X11 chỉ biết XIM:
 # Java/JetBrains, Wine, xterm, Tk… Đọc lúc khởi động.
 xim-frontend = true

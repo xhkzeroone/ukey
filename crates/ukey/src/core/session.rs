@@ -1,4 +1,4 @@
-//! Xử lý phím cho một input context của frontend fcitx5 và XIM: thuần, không đụng D-Bus hay X11.
+//! Xử lý phím cho một input context của các frontend fcitx5, fcitx4, IBus và XIM: thuần, không đụng D-Bus hay X11.
 //!
 //! Client gửi từng phím với keysym X11 đã áp Shift và mặt nạ modifier X11.
 //! Ta trả về có nuốt phím đó không, cùng danh sách việc cần báo lại cho client.
@@ -10,8 +10,8 @@ use ukey_engine::Engine;
 use xkbcommon::xkb::Keysym;
 
 use crate::config::Config;
-use crate::hotkey::Hotkey;
-use crate::macros;
+use crate::core::hotkey::Hotkey;
+use crate::core::macros;
 use crate::state::Shared;
 
 /// Bit trong `state` của phím (mặt nạ modifier X11).
@@ -19,15 +19,15 @@ const CONTROL: u32 = 1 << 2;
 const ALT: u32 = 1 << 3;
 const SUPER: u32 = 1 << 6;
 
-/// Bit trong `SetCapability` (giữ nguyên số từ fcitx 4).
-const CAP_PASSWORD: u64 = 1 << 3;
+/// Bit trong `SetCapability` (giữ nguyên số từ fcitx 4). Frontend khác (IBus) tự đổi sang các bit này.
+pub const CAP_PASSWORD: u64 = 1 << 3;
 /// Client nhận được commit sau khi mất focus: chốt từ đang gõ thay vì bỏ.
 pub const CAP_CLIENT_UNFOCUS_COMMIT: u64 = 1 << 5;
-const CAP_EMAIL: u64 = 1 << 7;
-const CAP_DIGIT: u64 = 1 << 8;
-const CAP_URL: u64 = 1 << 12;
-const CAP_DIALABLE: u64 = 1 << 13;
-const CAP_NUMBER: u64 = 1 << 14;
+pub const CAP_EMAIL: u64 = 1 << 7;
+pub const CAP_DIGIT: u64 = 1 << 8;
+pub const CAP_URL: u64 = 1 << 12;
+pub const CAP_DIALABLE: u64 = 1 << 13;
+pub const CAP_NUMBER: u64 = 1 << 14;
 /// Ô nhập không cần gõ tiếng Việt: chuyển thẳng phím cho app.
 const BYPASS: u64 = CAP_PASSWORD | CAP_EMAIL | CAP_DIGIT | CAP_URL | CAP_DIALABLE | CAP_NUMBER;
 

@@ -8,6 +8,10 @@
 //! - on-the-spot (`PreeditCallbacks`): app tự vẽ preedit, ta gửi PreeditDraw rồi Commit khi hết từ.
 //! - các kiểu khác (over-the-spot, root): app không vẽ preedit cho ta, nên gõ trực tiếp: chữ được
 //!   commit ngay, sửa chữ bằng cách gửi trả BackSpace giả (`ForwardEvent`) rồi commit phần mới.
+//!
+//! Bảng keycode → keysym nằm ở [`keymap`].
+
+mod keymap;
 
 use std::error::Error;
 use std::sync::Arc;
@@ -24,7 +28,8 @@ use xim::{
     ServerHandler, UserInputContext, XimConnections,
 };
 
-use crate::session::{Action, CAP_CLIENT_UNFOCUS_COMMIT, Session};
+use self::keymap::Keymap;
+use crate::core::session::{Action, CAP_CLIENT_UNFOCUS_COMMIT, Session};
 use crate::state::{Notify, Shared};
 
 /// Tên server XIM: khớp `XMODIFIERS=@im=fcitx` mà máy đặt sẵn cho fcitx5.
@@ -34,13 +39,6 @@ const KEY_PRESS: u8 = 2;
 const KEY_RELEASE: u8 = 3;
 const KEY_PRESS_MASK: u32 = 1;
 const KEY_RELEASE_MASK: u32 = 2;
-
-/// Bit trong `state` của phím (mặt nạ modifier X11).
-const SHIFT: u16 = 1;
-const LOCK: u16 = 1 << 1;
-const NUM_LOCK: u16 = 1 << 4;
-
-const XK_BACKSPACE: u32 = 0xff08;
 
 /// Chạy server XIM ở luồng riêng. Mất kết nối X (XWayland khởi động lại…) thì thử nối lại.
 pub fn start(shared: Arc<Shared>, notify: Notify) -> std::io::Result<()> {
@@ -98,81 +96,6 @@ fn announce(conn: &RustConnection, screen_num: usize) -> Result<(), Box<dyn Erro
     conn.change_property32(PropMode::PREPEND, root, servers, AtomEnum::ATOM, &[])?;
     conn.flush()?;
     Ok(())
-}
-
-/// Bảng keycode → keysym của X server (giao thức lõi, đủ cho bàn phím Latin).
-struct Keymap {
-    min_keycode: u8,
-    per_keycode: usize,
-    keysyms: Vec<u32>,
-    backspace: Option<u8>,
-}
-
-impl Keymap {
-    fn load(conn: &RustConnection) -> Result<Self, Box<dyn Error>> {
-        let setup = conn.setup();
-        let (min, max) = (setup.min_keycode, setup.max_keycode);
-        let reply = conn.get_keyboard_mapping(min, max - min + 1)?.reply()?;
-        Ok(Keymap::new(
-            min,
-            reply.keysyms_per_keycode.into(),
-            reply.keysyms,
-        ))
-    }
-
-    fn new(min_keycode: u8, per_keycode: usize, keysyms: Vec<u32>) -> Self {
-        let backspace = (per_keycode > 0)
-            .then(|| {
-                keysyms
-                    .chunks(per_keycode)
-                    .position(|row| row[0] == XK_BACKSPACE)
-            })
-            .flatten()
-            .and_then(|i| u8::try_from(i).ok())
-            .and_then(|i| min_keycode.checked_add(i));
-        Keymap {
-            min_keycode,
-            per_keycode,
-            keysyms,
-            backspace,
-        }
-    }
-
-    /// Keysym của phím theo trạng thái Shift/Caps Lock/Num Lock (luật của giao thức lõi X11).
-    fn lookup(&self, keycode: u8, state: u16) -> u32 {
-        let Some(index) = keycode.checked_sub(self.min_keycode) else {
-            return 0;
-        };
-        let start = usize::from(index) * self.per_keycode;
-        let Some(row) = self.keysyms.get(start..start + self.per_keycode) else {
-            return 0;
-        };
-        let Some(&base) = row.first() else { return 0 };
-        let shifted = row
-            .get(1)
-            .copied()
-            .filter(|&s| s != 0)
-            .unwrap_or_else(|| to_upper(base));
-        let shift = state & SHIFT != 0;
-        if state & NUM_LOCK != 0 && is_keypad(shifted) {
-            return if shift { base } else { shifted };
-        }
-        let caps = state & LOCK != 0 && to_upper(base) != base;
-        if shift != caps { shifted } else { base }
-    }
-}
-
-/// Chữ hoa của keysym chữ cái Latin-1 (keysym trùng mã Unicode); ký tự khác giữ nguyên.
-fn to_upper(sym: u32) -> u32 {
-    match sym {
-        0x61..=0x7a => sym - 0x20,
-        0xe0..=0xfe if sym != 0xf7 => sym - 0x20,
-        _ => sym,
-    }
-}
-
-fn is_keypad(sym: u32) -> bool {
-    (0xff80..=0xffbd).contains(&sym)
 }
 
 /// Phần chung ở đầu hai chuỗi: (số ký tự cần xóa ở cuối `old`, phần cần chèn từ `new`).
@@ -440,6 +363,7 @@ impl<S: ServerCore<XEvent = KeyPressEvent>> ServerHandler<S> for Handler {
 
 #[cfg(test)]
 mod tests {
+    use super::keymap::SHIFT;
     use super::*;
     use crate::config::Config;
     use std::num::NonZeroU16;
@@ -489,15 +413,8 @@ mod tests {
         }
     }
 
-    /// Bảng phím giả: keycode 10 + i là chữ thứ i của "a…z", 40 là dấu cách, 41 là BackSpace.
     fn keymap() -> Keymap {
-        let mut syms = Vec::new();
-        for c in 'a'..='z' {
-            syms.extend([c as u32, c.to_ascii_uppercase() as u32]);
-        }
-        syms.resize((40 - 10) * 2, 0);
-        syms.extend([' ' as u32, 0, XK_BACKSPACE, 0]);
-        Keymap::new(10, 2, syms)
+        Keymap::fake()
     }
 
     fn keycode(c: char) -> u8 {
@@ -552,19 +469,6 @@ mod tests {
             }
         }
         handled
-    }
-
-    #[test]
-    fn keymap_lookup_applies_shift_and_caps() {
-        let km = keymap();
-        assert_eq!(km.backspace, Some(41));
-        assert_eq!(km.lookup(10, 0), 'a' as u32);
-        assert_eq!(km.lookup(10, SHIFT), 'A' as u32);
-        assert_eq!(km.lookup(10, LOCK), 'A' as u32);
-        assert_eq!(km.lookup(10, LOCK | SHIFT), 'a' as u32);
-        assert_eq!(km.lookup(40, LOCK), ' ' as u32);
-        assert_eq!(km.lookup(9, 0), 0);
-        assert_eq!(km.lookup(200, 0), 0);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 # Đóng gói từ chính thư mục mã nguồn này: chạy `makepkg -si` ở đây.
 pkgname=ukey
 pkgver=0.1.0
-pkgrel=11
+pkgrel=12
 pkgdesc="Bộ gõ tiếng Việt (Telex/VNI) cho KDE Plasma Wayland"
 arch=('x86_64' 'aarch64')
 license=('GPL-3.0-or-later')

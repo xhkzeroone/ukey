@@ -5,25 +5,24 @@
 #![forbid(unsafe_code)]
 
 mod config;
-mod fcitx;
-mod hotkey;
-mod icon;
-mod input_method;
-mod macros;
-mod session;
+mod core;
+mod frontend;
 mod state;
-mod tray;
-mod verify;
-mod window;
-mod xim_frontend;
+mod ui;
 
 use std::sync::Arc;
 
 use ksni::blocking::TrayMethods;
 
 use crate::config::Config;
-use crate::state::Shared;
-use crate::tray::UkeyTray;
+use crate::frontend::{fcitx4, fcitx5, ibus, wayland, xim};
+use crate::state::{Notify, Shared};
+use crate::ui::tray::UkeyTray;
+use crate::ui::window;
+
+/// Hàm khởi động chung của các frontend D-Bus.
+type DbusStart =
+    fn(Arc<Shared>, Notify) -> Result<zbus::blocking::Connection, frontend::bus::Error>;
 
 fn main() {
     // Bật sẵn mức debug cho bộ lọc, rồi hạ xuống theo cấu hình (trừ khi đã đặt RUST_LOG).
@@ -44,12 +43,10 @@ fn main() {
     }
     let shared = Shared::new(config);
 
-    if std::env::args().any(|a| a == "--xim-only") {
-        // Chỉ chạy server XIM, để thử với app X11 mà không cần KWin (dừng ukey chính trước).
-        if let Err(e) = xim_frontend::start(shared, Arc::new(|| {})) {
-            log::error!("{e}");
-            std::process::exit(1);
-        }
+    if std::env::args().any(|a| a == "--no-wayland") {
+        // Chỉ chạy các frontend D-Bus và XIM (theo cấu hình), không tray, không Wayland: để thử
+        // chúng mà không cần compositor, hoặc dùng trong phiên X11.
+        let _connections = start_side_frontends(&shared, &(Arc::new(|| {}) as Notify));
         loop {
             std::thread::park();
         }
@@ -85,26 +82,41 @@ fn main() {
         None
     };
 
-    // App X11 và app dùng module fcitx5 gửi phím qua D-Bus thay vì qua KWin.
-    let _fcitx_frontend = if shared.config().fcitx_frontend {
-        fcitx::start(shared.clone(), on_mode_change.clone())
-            .inspect_err(|e| log::warn!("không chạy được frontend fcitx5: {e}"))
-            .ok()
-    } else {
-        None
-    };
+    let _connections = start_side_frontends(&shared, &on_mode_change);
 
-    // App X11 chỉ biết XIM tìm server theo XMODIFIERS=@im=fcitx.
-    if shared.config().xim_frontend
-        && let Err(e) = xim_frontend::start(shared.clone(), on_mode_change.clone())
-    {
-        log::warn!("không chạy được frontend XIM: {e}");
-    }
-
-    if let Err(e) = input_method::run(shared, Box::new(move || on_mode_change())) {
+    if let Err(e) = wayland::run(shared, Box::new(move || on_mode_change())) {
         log::error!("{e}");
         std::process::exit(1);
     }
+}
+
+/// Chạy các frontend ngoài Wayland mà cấu hình bật. Trả về kết nối D-Bus cần giữ suốt đời tiến trình.
+/// Lỗi ở đây không chặn việc gõ trong app Wayland: chỉ báo vào log.
+fn start_side_frontends(shared: &Arc<Shared>, notify: &Notify) -> Vec<zbus::blocking::Connection> {
+    // App dùng module fcitx5, fcitx 4 hay IBus (flatpak) gửi phím qua D-Bus thay vì qua compositor.
+    let config = shared.config();
+    let dbus_frontends: [(&str, bool, DbusStart); 3] = [
+        ("fcitx5", config.fcitx_frontend, fcitx5::start),
+        ("fcitx4", config.fcitx4_frontend, fcitx4::start),
+        ("ibus", config.ibus_frontend, ibus::start),
+    ];
+    let connections = dbus_frontends
+        .into_iter()
+        .filter(|(_, enabled, _)| *enabled)
+        .filter_map(|(name, _, start)| {
+            start(shared.clone(), notify.clone())
+                .inspect_err(|e| log::warn!("không chạy được frontend {name}: {e}"))
+                .ok()
+        })
+        .collect();
+
+    // App X11 chỉ biết XIM tìm server theo XMODIFIERS=@im=fcitx.
+    if config.xim_frontend
+        && let Err(e) = xim::start(shared.clone(), notify.clone())
+    {
+        log::warn!("không chạy được frontend XIM: {e}");
+    }
+    connections
 }
 
 /// Kiểm tra những phần chạy được ngoài KWin: cấu hình và KWin script theo dõi cửa sổ.

@@ -93,6 +93,12 @@ pub struct Config {
     /// Nhận tên D-Bus của fcitx5 để phục vụ app X11 (OnlyOffice…) và app dùng module fcitx5.
     /// Tắt nếu muốn để fcitx5 thật làm việc đó. Đọc lúc khởi động.
     pub fcitx_frontend: bool,
+    /// Nhận tên D-Bus `org.fcitx.Fcitx-<display>` của fcitx 4 cho app còn nạp module fcitx 4.
+    /// Đọc lúc khởi động.
+    pub fcitx4_frontend: bool,
+    /// Nhận tên `org.freedesktop.portal.IBus` cho app flatpak (hoặc `IBUS_USE_PORTAL=1`) dùng
+    /// module IBus. Tắt nếu muốn để ibus thật làm việc đó. Đọc lúc khởi động.
+    pub ibus_frontend: bool,
     /// Làm server XIM tên `fcitx` trên XWayland cho app X11 chỉ biết XIM (Java, Wine, xterm…).
     /// Đọc lúc khởi động.
     pub xim_frontend: bool,
@@ -119,6 +125,8 @@ impl Default for Config {
             delete_method: DeleteMethod::Backspace,
             window_tracking: true,
             fcitx_frontend: true,
+            fcitx4_frontend: true,
+            ibus_frontend: true,
             xim_frontend: true,
             // Không để sẵn app nào: người dùng tự thêm app cần preedit.
             preedit_apps: Vec::new(),
