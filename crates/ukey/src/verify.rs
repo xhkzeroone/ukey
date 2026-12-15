@@ -22,7 +22,7 @@ pub struct Surrounding {
 pub enum Fit {
     /// Ngay trước con trỏ, không có vùng chọn: xóa lùi được.
     Exact,
-    /// Ngay trước một vùng chọn kéo tới hết dòng: gợi ý tự hoàn thành (thanh địa chỉ, ô tìm kiếm…).
+    /// Ngay trước một vùng chọn: gợi ý tự hoàn thành (thanh địa chỉ, ô tìm kiếm…).
     /// Chữ đã vào ô, nhưng muốn xóa thì phải gõ marker đè lên gợi ý trước.
     Autocomplete,
     /// Không thấy: đừng xóa gì.
@@ -44,23 +44,26 @@ impl Surrounding {
         }
     }
 
-    /// Gợi ý tự hoàn thành kiểu Chromium: `shown` nằm ngay trước vùng chọn, vùng chọn kéo tới hết
-    /// dòng và không qua dòng khác. Vùng chọn do người dùng tự quét hiếm khi có đúng hình dạng này
-    /// (ngay sau chữ ukey vừa gửi), mà có thì gõ marker đè lên cũng chỉ như gõ một phím.
+    /// Gợi ý tự hoàn thành: `shown` nằm ngay trước vùng chọn, vùng chọn không qua dòng khác.
+    ///
+    /// Đang gõ dở một từ mà có vùng chọn thì là do app tạo (người dùng quét chọn bằng Shift+mũi tên,
+    /// chuột… đều làm kết thúc từ trước). Gõ marker đè lên vùng đó cũng chỉ như gõ một phím.
     pub fn autocomplete_after(&self, shown: &str) -> bool {
         if self.cursor == self.anchor || shown.is_empty() {
             return false;
         }
-        let start = self.cursor.min(self.anchor) as usize;
-        let end = self.cursor.max(self.anchor) as usize;
+        let (start, end) = self.selection();
         let (Some(before), Some(selected)) = (self.text.get(..start), self.text.get(start..end))
         else {
             return false;
         };
-        let line_end = self.text[end..]
-            .find('\n')
-            .map_or(self.text.len(), |i| end + i);
-        before.ends_with(shown) && !selected.contains('\n') && end == line_end
+        before.ends_with(shown) && !selected.contains('\n')
+    }
+
+    /// Vùng chọn (byte đầu, byte cuối), chiều nào cũng được.
+    fn selection(&self) -> (usize, usize) {
+        let (a, b) = (self.cursor as usize, self.anchor as usize);
+        (a.min(b), a.max(b))
     }
 
     /// Chữ ngay trước con trỏ có kết thúc bằng `shown` không. Có vùng chọn thì coi như không khớp:
@@ -91,7 +94,17 @@ impl Surrounding {
     /// Vì sao không khớp với `shown`, không kèm nội dung chữ (để ghi log ở mức info).
     pub fn diagnose(&self, shown: &str) -> &'static str {
         if self.cursor != self.anchor {
-            return "có vùng chọn (cursor ≠ anchor)";
+            let (start, end) = self.selection();
+            let ends_before = |b: usize| self.text.get(..b).is_some_and(|t| t.ends_with(shown));
+            return if end > self.text.len() {
+                "có vùng chọn vượt quá độ dài text"
+            } else if ends_before(start) {
+                "có vùng chọn ngay sau chữ vừa gửi nhưng qua dòng khác"
+            } else if ends_before(end) {
+                "có vùng chọn bao luôn chữ vừa gửi"
+            } else {
+                "có vùng chọn không sát chữ vừa gửi"
+            };
         }
         let cursor = self.cursor as usize;
         let ends_at = |byte: Option<usize>| {
@@ -195,7 +208,7 @@ mod tests {
     }
 
     #[test]
-    fn autocomplete_is_selection_after_shown_to_line_end() {
+    fn autocomplete_is_selection_right_after_shown() {
         // Gõ "vie", Chromium gợi ý "vietnamnet.vn" và chọn phần "tnamnet.vn".
         let text = "vietnamnet.vn";
         assert_eq!(select(text, 3, 13).fit("vie"), Fit::Autocomplete);
@@ -215,7 +228,11 @@ mod tests {
             Fit::No,
             "qua dòng khác"
         );
-        assert_eq!(select(text, 3, 8).fit("vie"), Fit::No, "dừng giữa dòng");
+        assert_eq!(
+            select(text, 3, 8).fit("vie"),
+            Fit::Autocomplete,
+            "dừng giữa dòng cũng được"
+        );
         assert_eq!(
             select(text, 2, 13).fit("vie"),
             Fit::No,
@@ -246,9 +263,22 @@ mod tests {
             "text có chữ vừa gửi nhưng không nằm ngay trước cursor"
         );
         assert_eq!(at("abc", 3).diagnose("viê"), "text không có chữ vừa gửi");
-        let mut sel = at("viê", 4);
-        sel.anchor = 0;
-        assert_eq!(sel.diagnose("viê"), "có vùng chọn (cursor ≠ anchor)");
+        assert_eq!(
+            select("viê", 0, 4).diagnose("viê"),
+            "có vùng chọn bao luôn chữ vừa gửi"
+        );
+        assert_eq!(
+            select("viê\nx", 4, 6).diagnose("viê"),
+            "có vùng chọn ngay sau chữ vừa gửi nhưng qua dòng khác"
+        );
+        assert_eq!(
+            select("abc viê", 0, 2).diagnose("viê"),
+            "có vùng chọn không sát chữ vừa gửi"
+        );
+        assert_eq!(
+            select("viê", 4, 9).diagnose("viê"),
+            "có vùng chọn vượt quá độ dài text"
+        );
     }
 
     #[test]

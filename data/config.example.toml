@@ -7,9 +7,14 @@ auto-restore = true           # gõ "windows" ra "windows", không ra "ưindows"
 toggle-key = "ctrl-shift"     # "ctrl-shift" | "alt-z"
 start-in-vietnamese = true
 
-# "direct": chốt chữ ngay, không gạch chân (xóa bằng delete_surrounding_text).
+# "direct": chốt chữ ngay, không gạch chân; sửa chữ bằng cách xóa phần đuôi rồi gõ lại.
 # "preedit": giữ từ đang gõ trong vùng gạch chân tới khi hết từ.
 output = "direct"
+
+# Cách xóa khi gõ trực tiếp:
+# "backspace": gửi phím BackSpace như tự bấm, app nào cũng hiểu (kể cả terminal trong VSCode, Konsole).
+# "surrounding": lệnh delete_surrounding_text; một số app bỏ qua lệnh này.
+delete-method = "backspace"
 
 # Nạp KWin script để biết app đang focus; cần cho preedit-apps.
 window-tracking = true

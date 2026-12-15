@@ -57,10 +57,15 @@ cho tiến trình mà nó tự khởi động.
 ## Cách đưa chữ vào ứng dụng
 
 Mọi thứ đi qua `zwp_input_method_context_v1`; KWin chuyển tiếp sang `text-input-v3` của ứng dụng.
-Không có phím Backspace giả, không có `sleep`.
+Không có `sleep`: mọi chỗ phải chờ đều chờ app xác nhận qua `surrounding_text`.
 
 - **Gõ trực tiếp** (mặc định): chữ được chốt ngay. Khi từ đổi (`tiêng` → `tiếng`), ukey chỉ thay phần
-  đuôi khác nhau: `delete_surrounding_text` xóa `êng` rồi `commit_string` chèn `ếng`.
+  đuôi khác nhau: gửi 3 phím BackSpace xóa `êng` rồi `commit_string` chèn `ếng`.
+  - Xóa bằng phím BackSpace (`delete-method = "backspace"`, học từ ArecaIME) vì app nào cũng xử lý nó như
+    người dùng tự bấm. `delete_surrounding_text` thì có app bỏ qua mà vẫn báo `surrounding_text` như đã
+    xóa: terminal trong VSCode (xterm.js) xóa chữ trong textarea ẩn nhưng không gửi xuống shell, Konsole
+    thì bỏ qua hẳn. Shift/Ctrl đang giữ được nhả tạm trong lúc gửi BackSpace.
+    `delete-method = "surrounding"` để quay về cách cũ.
   Trước khi xóa, ukey **xác nhận** chữ ngay trước con trỏ (theo `surrounding_text` app gửi lại) đúng là
   chữ nó đã gửi. Phím mới nằm trong hàng đợi, vòng lặp chính `poll` socket Wayland có hạn giờ (150 ms)
   tới khi app xác nhận.
@@ -69,9 +74,11 @@ Không có phím Backspace giả, không có `sleep`.
     (từ đầu tiên có thể hỏng). App nào ô nào cũng lỗi (LibreOffice) thì thêm vào `preedit-apps`.
   - Chữ đã xác nhận nhưng sau đó con trỏ đi chỗ khác (bấm chuột): bỏ từ cũ, phím mới bắt đầu từ mới.
   - Gợi ý tự hoàn thành (ô tìm kiếm, thanh địa chỉ của Chromium/Electron): app chọn sẵn phần gợi ý ngay
-    sau chữ vừa gõ tới hết dòng. ukey nhận ra hình dạng này (học từ ArecaIME). Khi cần sửa chữ, nó gõ
-    marker `·` đè lên gợi ý, chờ app xác nhận rồi xóa marker cùng phần đuôi cũ. Phím kết thúc từ (dấu
-    cách…) được giữ lại tới khi đổi chữ xong.
+    sau chữ vừa gõ. ukey nhận ra hình dạng này (học từ ArecaIME). Khi cần sửa chữ, nó gõ marker `·` đè lên
+    gợi ý, chờ app xác nhận rồi xóa marker cùng phần đuôi cũ. Phím kết thúc từ (dấu cách…) được giữ lại
+    tới khi đổi chữ xong.
+  - Ô URL (thanh địa chỉ) vẫn gõ tiếng Việt vì nó cũng là ô tìm kiếm. Gợi ý trong ô này có thể không hiện
+    trong `surrounding_text`, nên lần nào cần xóa cũng gõ marker trước.
   - Ô tự báo là terminal (`content_type` purpose terminal: foot, terminal GTK4…) dùng preedit ngay từ đầu.
     Konsole không báo cái này. Nhận diện theo vai trò AT-SPI như ArecaIME cần bật accessibility cho mọi
     app, nên ukey không làm.

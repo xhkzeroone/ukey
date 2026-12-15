@@ -36,11 +36,23 @@ pub enum ToggleKey {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Output {
-    /// Chốt chữ ngay, sửa bằng `delete_surrounding_text` + `commit_string` (không gạch chân).
+    /// Chốt chữ ngay, sửa bằng cách xóa phần đuôi rồi `commit_string` (không gạch chân).
     #[default]
     Direct,
     /// Giữ từ đang gõ trong vùng preedit (gạch chân) tới khi hết từ.
     Preedit,
+}
+
+/// Cách xóa phần đuôi cũ khi sửa chữ ở chế độ gõ trực tiếp.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeleteMethod {
+    /// Gửi phím BackSpace như người dùng tự bấm: app nào cũng hiểu, kể cả terminal (xterm.js,
+    /// Konsole) vốn bỏ qua `delete_surrounding_text`.
+    #[default]
+    Backspace,
+    /// `delete_surrounding_text` của giao thức input method.
+    Surrounding,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +86,8 @@ pub struct Config {
     pub toggle_key: ToggleKey,
     pub start_in_vietnamese: bool,
     pub output: Output,
+    /// Gõ trực tiếp: xóa phần đuôi cũ bằng phím BackSpace hay bằng `delete_surrounding_text`.
+    pub delete_method: DeleteMethod,
     /// Nạp KWin script để biết app nào đang focus (cần cho `preedit-apps`).
     pub window_tracking: bool,
     /// Nhận tên D-Bus của fcitx5 để phục vụ app X11 (OnlyOffice…) và app dùng module fcitx5.
@@ -102,6 +116,7 @@ impl Default for Config {
             toggle_key: ToggleKey::CtrlShift,
             start_in_vietnamese: true,
             output: Output::Direct,
+            delete_method: DeleteMethod::Backspace,
             window_tracking: true,
             fcitx_frontend: true,
             xim_frontend: true,

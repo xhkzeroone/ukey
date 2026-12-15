@@ -27,7 +27,7 @@ use wayland_protocols::wp::input_method::zv1::client::zwp_input_method_v1::{
 };
 use xkbcommon::xkb;
 
-use crate::config::{Config, Output};
+use crate::config::{Config, DeleteMethod, Output};
 use crate::hotkey::Hotkey;
 use crate::macros;
 use crate::state::Shared;
@@ -42,6 +42,8 @@ const PURPOSE_EMAIL: u32 = 6;
 const PURPOSE_PASSWORD: u32 = 8;
 const PURPOSE_TERMINAL: u32 = 12;
 
+/// Mã evdev của phím BackSpace (`KEY_BACKSPACE`).
+const KEY_BACKSPACE: u32 = 14;
 const KEY_RELEASED: u32 = 0;
 const KEY_PRESSED: u32 = 1;
 
@@ -96,17 +98,28 @@ enum Step<'a> {
     Refuse,
 }
 
-fn plan<'a>(shown: &str, new: &'a str, fit: Fit) -> Step<'a> {
+/// `url`: ô URL, luôn gõ marker trước khi xóa vì gợi ý có thể không hiện trong `surrounding_text`.
+fn plan<'a>(shown: &str, new: &'a str, fit: Fit, url: bool) -> Step<'a> {
     let (delete, insert) = diff(shown, new);
+    let marked = shown.ends_with(MARKER);
     match (delete, fit) {
         (0, _) if insert.is_empty() => Step::Nothing,
         // Chỉ chèn thêm: commit_string tự thay vùng chọn (gợi ý) nếu có.
-        (0, _) | (_, Fit::Exact) => Step::Replace { delete, insert },
-        // Gợi ý vẫn hiện sau marker: không gõ marker nữa, tránh lặp mãi.
-        (_, Fit::Autocomplete) if shown.ends_with(MARKER) => Step::Refuse,
-        (_, Fit::Autocomplete) => Step::Marker,
+        (0, _) => Step::Replace { delete, insert },
         (_, Fit::No) => Step::Refuse,
+        // Đã gõ marker: xóa nó cùng phần đuôi cũ. Gợi ý vẫn hiện sau marker thì thôi, tránh lặp mãi.
+        (_, Fit::Exact) if marked => Step::Replace { delete, insert },
+        (_, Fit::Autocomplete) if marked => Step::Refuse,
+        (_, Fit::Autocomplete) => Step::Marker,
+        (_, Fit::Exact) if url => Step::Marker,
+        (_, Fit::Exact) => Step::Replace { delete, insert },
     }
+}
+
+/// Số ký tự trong `delete` byte cuối của `s` (số phím BackSpace cần gửi).
+fn tail_chars(s: &str, delete: usize) -> usize {
+    s.get(s.len().saturating_sub(delete)..)
+        .map_or(0, |tail| tail.chars().count())
 }
 
 struct App {
@@ -132,6 +145,14 @@ struct App {
     unreliable: bool,
     /// Ô tự báo là terminal (`content_type` purpose terminal): dùng preedit, không xóa lùi.
     terminal: bool,
+    /// Ô URL (thanh địa chỉ…): gợi ý tự hoàn thành có thể không hiện trong `surrounding_text`,
+    /// nên luôn gõ marker trước khi xóa (học từ ArecaIME).
+    url: bool,
+    /// Serial và thời điểm của phím thật gần nhất, dùng cho phím BackSpace ukey tự gửi.
+    key_serial: u32,
+    key_time: u32,
+    /// Modifiers gần nhất đã chuyển cho app: depressed, latched, locked, group.
+    mods: [u32; 4],
     /// Đã gõ marker đè lên gợi ý tự hoàn thành: app xác nhận thì đổi chữ thành cái này.
     after_marker: Option<AfterMarker>,
     /// Đang chờ app xác nhận lần gửi chữ gần nhất (chế độ Direct).
@@ -175,6 +196,10 @@ pub fn run(shared: Arc<Shared>, on_mode_change: Box<dyn Fn()>) -> Result<(), Err
         surrounding_seq: 0,
         unreliable: false,
         terminal: false,
+        url: false,
+        key_serial: 0,
+        key_time: 0,
+        mods: [0; 4],
         after_marker: None,
         pending: None,
         inputs: VecDeque::new(),
@@ -296,15 +321,12 @@ impl App {
         let Some(ctx) = self.context.clone() else {
             return;
         };
-        let (delete, insert) = match plan(&self.shown, &new, self.shown_fit()) {
+        let (delete, insert) = match plan(&self.shown, &new, self.shown_fit(), self.url) {
             Step::Nothing => return,
             Step::Replace { delete, insert } => (delete, insert.to_owned()),
             Step::Marker => {
                 // Gõ marker thay cho gợi ý đang chọn; app xác nhận rồi mới xóa (xem `settle_marker`).
-                log::debug!(
-                    "gợi ý tự hoàn thành sau {:?}: gõ marker trước khi xóa",
-                    self.shown
-                );
+                log::debug!("gõ marker sau {:?} trước khi xóa", self.shown);
                 ctx.commit_string(self.serial, MARKER.to_string());
                 self.shown.push(MARKER);
                 self.after_marker = Some(AfterMarker { new, finish: false });
@@ -318,15 +340,45 @@ impl App {
                 return;
             }
         };
-        if delete > 0 {
-            ctx.delete_surrounding_text(-(delete as i32), delete as u32);
+        match self.config.delete_method {
+            DeleteMethod::Backspace => {
+                self.send_backspaces(&ctx, tail_chars(&self.shown, delete));
+                if !insert.is_empty() {
+                    ctx.commit_string(self.serial, insert);
+                }
+            }
+            DeleteMethod::Surrounding => {
+                if delete > 0 {
+                    ctx.delete_surrounding_text(-(delete as i32), delete as u32);
+                }
+                // Lệnh xóa chỉ có hiệu lực cùng với commit_string kế tiếp, nên luôn gửi kể cả chuỗi rỗng.
+                ctx.commit_string(self.serial, insert);
+            }
         }
-        // Lệnh xóa chỉ có hiệu lực cùng với commit_string kế tiếp, nên luôn gửi kể cả chuỗi rỗng.
-        ctx.commit_string(self.serial, insert);
         self.shown = new;
         // Phím sau phải chờ app xác nhận chữ này rồi mới được xóa tiếp.
         self.pending =
             (!self.shown.is_empty()).then(|| Pending::new(self.surrounding_seq, Instant::now()));
+    }
+
+    /// Gửi `count` lần phím BackSpace cho app như người dùng tự bấm. Shift, Ctrl… đang giữ được nhả
+    /// tạm (Shift+BackSpace hay Ctrl+BackSpace có nghĩa khác trong một số app) rồi trả lại.
+    fn send_backspaces(&self, ctx: &ZwpInputMethodContextV1, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let [depressed, latched, locked, group] = self.mods;
+        let held = depressed != 0 || latched != 0;
+        if held {
+            ctx.modifiers(self.key_serial, 0, 0, locked, group);
+        }
+        for _ in 0..count {
+            ctx.key(self.key_serial, self.key_time, KEY_BACKSPACE, KEY_PRESSED);
+            ctx.key(self.key_serial, self.key_time, KEY_BACKSPACE, KEY_RELEASED);
+        }
+        if held {
+            ctx.modifiers(self.key_serial, depressed, latched, locked, group);
+        }
     }
 
     /// Chữ đã gửi nằm thế nào so với con trỏ (theo `surrounding_text` mới nhất).
@@ -440,6 +492,7 @@ impl App {
                     if let Some(state) = &mut self.xkb_state {
                         state.update_mask(depressed, latched, locked, 0, 0, group);
                     }
+                    self.mods = [depressed, latched, locked, group];
                     if let Some(ctx) = &self.context {
                         ctx.modifiers(serial, depressed, latched, locked, group);
                     }
@@ -537,6 +590,8 @@ impl App {
     }
 
     fn handle_key(&mut self, serial: u32, time: u32, key: u32, raw_state: u32) {
+        self.key_serial = serial;
+        self.key_time = time;
         let Some(ctx) = self.context.clone() else {
             return;
         };
@@ -665,6 +720,7 @@ impl Dispatch<ZwpInputMethodV1, ()> for App {
                 app.serial = 0;
                 app.bypass = false;
                 app.terminal = false;
+                app.url = false;
                 app.surrounding = None;
                 app.unreliable = false;
                 app.inputs.clear();
@@ -723,12 +779,13 @@ impl Dispatch<ZwpInputMethodContextV1, ()> for App {
                 log::debug!("content_type: purpose {purpose}, hint {hint:#x}");
                 // Terminal không xử lý delete_surrounding_text: tự báo là terminal thì dùng preedit.
                 app.terminal = purpose == PURPOSE_TERMINAL;
+                // Ô URL vẫn gõ tiếng Việt: thanh địa chỉ của trình duyệt cũng là ô tìm kiếm.
+                app.url = purpose == PURPOSE_URL;
                 app.bypass = matches!(
                     purpose,
                     PURPOSE_DIGITS
                         | PURPOSE_NUMBER
                         | PURPOSE_PHONE
-                        | PURPOSE_URL
                         | PURPOSE_EMAIL
                         | PURPOSE_PASSWORD
                 );
@@ -788,7 +845,7 @@ impl Dispatch<WlKeyboard, ()> for App {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fit, Step, diff, plan};
+    use super::{Fit, Step, diff, plan, tail_chars};
 
     #[test]
     fn diff_only_touches_changed_tail() {
@@ -803,21 +860,50 @@ mod tests {
     #[test]
     fn plan_uses_marker_only_to_delete_under_autocomplete() {
         let replace = |delete, insert| Step::Replace { delete, insert };
-        assert_eq!(plan("vie", "vie", Fit::Exact), Step::Nothing);
+        assert_eq!(plan("vie", "vie", Fit::Exact, false), Step::Nothing);
         assert_eq!(
-            plan("vie", "vien", Fit::Autocomplete),
+            plan("vie", "vien", Fit::Autocomplete, false),
             replace(0, "n"),
             "chèn thêm thì thay luôn gợi ý"
         );
-        assert_eq!(plan("vie", "viê", Fit::Autocomplete), Step::Marker);
-        assert_eq!(plan("vie", "viê", Fit::Exact), replace(1, "ê"));
-        assert_eq!(plan("vie", "viê", Fit::No), Step::Refuse);
+        assert_eq!(plan("vie", "viê", Fit::Autocomplete, false), Step::Marker);
+        assert_eq!(plan("vie", "viê", Fit::Exact, false), replace(1, "ê"));
+        assert_eq!(plan("vie", "viê", Fit::No, false), Step::Refuse);
         // Sau marker: xóa cả marker (2 byte) cùng phần đuôi cũ.
-        assert_eq!(plan("vie\u{b7}", "viê", Fit::Exact), replace(3, "ê"));
+        assert_eq!(plan("vie\u{b7}", "viê", Fit::Exact, false), replace(3, "ê"));
         assert_eq!(
-            plan("vie\u{b7}", "viê", Fit::Autocomplete),
+            plan("vie\u{b7}", "viê", Fit::Autocomplete, false),
             Step::Refuse,
             "chỉ một marker"
         );
+    }
+
+    #[test]
+    fn url_fields_always_mark_before_deleting() {
+        assert_eq!(plan("vie", "viê", Fit::Exact, true), Step::Marker);
+        assert_eq!(
+            plan("vie", "vien", Fit::Exact, true),
+            Step::Replace {
+                delete: 0,
+                insert: "n"
+            }
+        );
+        assert_eq!(
+            plan("vie\u{b7}", "viê", Fit::Exact, true),
+            Step::Replace {
+                delete: 3,
+                insert: "ê"
+            },
+            "đã có marker thì xóa luôn"
+        );
+    }
+
+    #[test]
+    fn backspace_count_is_chars_not_bytes() {
+        let (delete, _) = diff("tiêng", "tiếng");
+        assert_eq!(tail_chars("tiêng", delete), 3);
+        let (delete, _) = diff("vie\u{b7}", "viê");
+        assert_eq!(tail_chars("vie\u{b7}", delete), 2);
+        assert_eq!(tail_chars("abc", 0), 0);
     }
 }
