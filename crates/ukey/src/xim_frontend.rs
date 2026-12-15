@@ -15,8 +15,9 @@ use std::time::Duration;
 
 use x11rb::connection::Connection as _;
 use x11rb::protocol::Event;
-use x11rb::protocol::xproto::{ConnectionExt as _, KeyPressEvent};
+use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, KeyPressEvent, PropMode};
 use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
 use xim::x11rb::X11rbServer;
 use xim::{
     ForwardEventFlag, InputContext, InputStyle, Request, Server, ServerCore, ServerError,
@@ -59,6 +60,7 @@ pub fn start(shared: Arc<Shared>, notify: Notify) -> std::io::Result<()> {
 fn serve(shared: &Arc<Shared>, notify: &Notify) -> Result<(), Box<dyn Error>> {
     let (conn, screen_num) = RustConnection::connect(None)?;
     let mut server = X11rbServer::init(&conn, screen_num, SERVER_NAME, xim::ALL_LOCALES)?;
+    announce(&conn, screen_num)?;
     let mut handler = Handler {
         shared: shared.clone(),
         notify: notify.clone(),
@@ -77,6 +79,25 @@ fn serve(shared: &Arc<Shared>, notify: &Notify) -> Result<(), Box<dyn Error>> {
             log::debug!("XIM: {e}");
         }
     }
+}
+
+/// Báo cho các app XIM đang mở là đã có server mới, để chúng tự kết nối lại.
+///
+/// Khi ukey chạy lại, app đang mở mất server cũ. Xlib chờ `PropertyNotify` của `XIM_SERVERS` trên
+/// root window rồi mới kết nối lại. Crate `xim` chỉ ghi thuộc tính này khi tên server chưa có, mà
+/// tên `fcitx` thường vẫn còn từ lần chạy trước, nên app không bao giờ biết và cứ đứng im tới khi mở
+/// lại. Ghi thêm 0 phần tử vẫn phát `PropertyNotify` (IMdkit của X.org cũng làm vậy).
+fn announce(conn: &RustConnection, screen_num: usize) -> Result<(), Box<dyn Error>> {
+    let root = conn
+        .setup()
+        .roots
+        .get(screen_num)
+        .ok_or("X server không có screen mặc định")?
+        .root;
+    let servers = conn.intern_atom(false, b"XIM_SERVERS")?.reply()?.atom;
+    conn.change_property32(PropMode::PREPEND, root, servers, AtomEnum::ATOM, &[])?;
+    conn.flush()?;
+    Ok(())
 }
 
 /// Bảng keycode → keysym của X server (giao thức lõi, đủ cho bàn phím Latin).
