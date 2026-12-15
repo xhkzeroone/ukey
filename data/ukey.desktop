@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=ukey
+GenericName=Vietnamese Input Method
+Comment=Bộ gõ tiếng Việt (Telex/VNI) cho KDE Plasma Wayland
+Exec=ukey
+Icon=input-keyboard
+Terminal=false
+NoDisplay=true
+Categories=System;Utility;
+X-KDE-Wayland-VirtualKeyboard=true
+X-KDE-Wayland-Interfaces=zwp_input_method_v1

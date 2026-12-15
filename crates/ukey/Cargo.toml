@@ -1,0 +1,30 @@
+[package]
+name = "ukey"
+description = "Bộ gõ tiếng Việt cho KDE Plasma Wayland (zwp_input_method_v1)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ukey-engine = { path = "../ukey-engine" }
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+ksni = { version = "0.3.9", default-features = false, features = ["blocking", "async-io"] }
+log = "0.4"
+rustix = { version = "1", features = ["event"] }
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+xkbcommon = { version = "0.9", default-features = false }
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+xim = { version = "0.6", default-features = false, features = ["std", "x11rb-server"] }
+x11rb = "0.14"
+toml_edit = "0.25.21"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+xim = { version = "0.6", default-features = false, features = ["std", "x11rb-client"] }
+xim-ctext = "0.5.0"

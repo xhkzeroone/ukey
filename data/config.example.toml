@@ -1,0 +1,40 @@
+# ~/.config/ukey/config.toml — ukey tự tạo file này ở lần chạy đầu.
+# Phần lớn tùy chọn sửa được từ menu chuột phải của icon V/E.
+
+input-method = "telex"        # "telex" | "vni"
+tone-style = "modern"         # "modern" (hoà, thuý) | "classic" (hòa, thúy)
+auto-restore = true           # gõ "windows" ra "windows", không ra "ưindows"
+toggle-key = "ctrl-shift"     # "ctrl-shift" | "alt-z"
+start-in-vietnamese = true
+
+# "direct": chốt chữ ngay, không gạch chân (xóa bằng delete_surrounding_text).
+# "preedit": giữ từ đang gõ trong vùng gạch chân tới khi hết từ.
+output = "direct"
+
+# Nạp KWin script để biết app đang focus; cần cho preedit-apps.
+window-tracking = true
+
+# Giả làm fcitx5 trên D-Bus để app X11 (OnlyOffice…) và app dùng module fcitx5 gõ được.
+# Đặt false nếu muốn chạy fcitx5 thật song song cho các app đó. Đọc lúc khởi động.
+fcitx-frontend = true
+
+# Làm server XIM tên "fcitx" (khớp XMODIFIERS=@im=fcitx) cho app X11 chỉ biết XIM:
+# Java/JetBrains, Wine, xterm, Tk… Đọc lúc khởi động.
+xim-frontend = true
+
+# App luôn dùng preedit: so khớp không phân biệt hoa thường với
+# resourceClass hoặc tiêu đề cửa sổ (nên "google docs" bắt được tab trình duyệt).
+# Mặc định để trống. Ví dụ: ["libreoffice", "google tài liệu"]
+preedit-apps = []
+
+macro-enabled = true
+
+# Mức log: "error" | "warn" | "info" | "debug". Xem bằng: journalctl --user -f | grep ukey
+log-level = "info"
+
+# Gõ tắt: bung ra khi gõ dấu cách hoặc dấu câu sau đó.
+# "Vn" → "Việt Nam", "VN" → "VIỆT NAM" (giữ kiểu viết hoa của chữ gõ).
+[macros]
+vn = "Việt Nam"
+ko = "không"
+dc = "được"

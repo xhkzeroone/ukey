@@ -1,0 +1,12 @@
+[package]
+name = "ukey-engine"
+description = "Bộ xử lý gõ tiếng Việt (Telex/VNI) thuần Rust, không I/O"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
