@@ -20,7 +20,7 @@ wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 xkbcommon = { version = "0.9", default-features = false }
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 xim = { version = "0.6", default-features = false, features = ["std", "x11rb-server"] }
-x11rb = "0.14"
+x11rb = { version = "0.14", features = ["xtest"] }
 toml_edit = "0.25.21"
 wayland-protocols-misc = { version = "0.3", default-features = false, features = ["client"] }
 

@@ -21,8 +21,8 @@ surrounding-delete-apps = ["firefox"]
 # Ô mà app chưa báo lại đúng chữ đã gửi (surrounding_text): chờ bao nhiêu mili giây sau phím
 # BackSpace cuối rồi mới chèn chữ mới. Nhiều app (LibreOffice…) áp chữ ngay khi nhận nhưng xếp hàng
 # phím: gửi liền thì BackSpace xóa luôn chữ mới (ra chữ không dấu). Máy chậm mà vẫn bị thì tăng lên
-# 20–30. 0 là không chờ. App đã báo lại đúng thì chèn liền, không chờ.
-backspace-wait-ms = 10
+# 30–40. 0 là không chờ. App đã báo lại đúng thì chèn liền, không chờ.
+backspace-wait-ms = 20
 
 # Nạp KWin script để biết app đang focus (cần cho preedit-apps, surrounding-delete-apps; log ghi tên app).
 window-tracking = true
@@ -41,6 +41,12 @@ ibus-frontend = true
 # Làm server XIM tên "fcitx" (khớp XMODIFIERS=@im=fcitx) cho app X11 chỉ biết XIM:
 # Java/JetBrains, Wine, xterm, Tk… Đọc lúc khởi động.
 xim-frontend = true
+
+# App X11 qua module fcitx5 (chạy trên XWayland; app XIM không đi đường này): gõ cả BackSpace lẫn
+# chữ mới bằng phím thật (XTEST), chữ có dấu gán tạm vào keycode trống của XWayland (keymap của KDE
+# không đổi). Xóa và chèn đi chung một đường nên không phải chờ. false: BackSpace giả rồi chờ
+# backspace-wait-ms. Đọc lúc khởi động.
+xtest = true
 
 macro-enabled = true
 

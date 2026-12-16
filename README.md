@@ -116,7 +116,7 @@ chữ mới (không BackSpace, không marker, kể cả ô URL). Lệnh xóa ch�
     - App đã báo lại `surrounding_text` sau lần gửi trước, và chữ ngay trước con trỏ đúng là chữ đã gửi
       (app theo kịp): chèn liền sau BackSpace.
     - Không thì (ô không gửi `surrounding_text`, app chưa kịp báo lại, hoặc báo sai) chèn sau BackSpace
-      cuối 10 ms (`backspace-wait-ms`, như ArecaIME). LibreOffice và nhiều app khác áp chữ commit ngay
+      cuối 20 ms (`backspace-wait-ms`). LibreOffice và nhiều app khác áp chữ commit ngay
       khi nhận nhưng xếp hàng phím: gửi liền thì BackSpace xóa luôn chữ mới, ra chữ không dấu.
       Phím gõ tiếp và phím kết thúc từ (dấu cách…) đợi tới khi chèn xong.
   - Ô URL (thanh địa chỉ) vẫn gõ tiếng Việt vì nó cũng là ô tìm kiếm. App chọn sẵn phần gợi ý tự hoàn
@@ -150,10 +150,13 @@ printf '[Desktop Entry]\nType=Application\nName=Fcitx 5\nExec=/usr/bin/fcitx5\nH
 Kiểm tra ai đang giữ tên: `busctl --user status org.fcitx.Fcitx5 | grep Comm`.
 
 Ở đường này ukey gõ y như trên: BackSpace giả gửi bằng tín hiệu `ForwardKey`, chữ bằng
-`CommitString`; app gửi `SetSurroundingText` khớp thì chèn liền, không thì chờ 10 ms (lúc chờ, ukey
+`CommitString`; app gửi `SetSurroundingText` khớp thì chèn liền, không thì chờ 20 ms (lúc chờ, ukey
 chưa trả lời `ProcessKeyEvent`, nên phím sau của ô đó xếp hàng). Ô URL (cờ `Url`) có marker, ô terminal
 (cờ `Terminal`) dùng preedit. App báo `Reset` (con trỏ nhảy) thì bỏ từ đang gõ, không xóa gì. Tắt
 bằng `fcitx-frontend = false` nếu muốn để fcitx5 thật phục vụ các app đó.
+
+App X11 (chạy trên XWayland, module báo display `x11:`) thì sửa chữ bằng phím XTEST (xem
+[Gõ bằng phím XTEST](#gõ-bằng-phím-xtest)).
 
 ## App dùng module fcitx 4 hoặc IBus
 
@@ -167,7 +170,7 @@ Cùng cách trên, ukey còn giả làm:
   lúc. Tắt bằng `ibus-frontend = false`.
 
 Hai đường này gõ như fcitx5 (`ForwardKey`/`ForwardKeyEvent` cho BackSpace). IBus: ukey không xin
-`surrounding_text`, nên lần sửa nào cũng chờ 10 ms; ô terminal (purpose terminal) dùng preedit.
+`surrounding_text`, nên lần sửa nào cũng chờ 20 ms; ô terminal (purpose terminal) dùng preedit.
 
 Kiểm tra ai đang giữ tên: `busctl --user status org.freedesktop.portal.IBus | grep Comm`.
 
@@ -178,7 +181,8 @@ App X11 không có module GTK/Qt của fcitx5 (Java/JetBrains, Wine, xterm, Tk�
 
 - Kiểu nào cũng gõ trực tiếp (XIM không cho biết ô nào là terminal hay URL): chữ commit ngay, sửa chữ
   bằng cách gửi trả app phím BackSpace giả rồi commit phần mới (`tieengs` → `t i e ⌫ ê n g ⌫⌫⌫ ếng`).
-  XIM không có `surrounding_text`, nên phần mới luôn chờ 10 ms sau BackSpace cuối.
+  XIM không có `surrounding_text`, nên phần mới luôn chờ 20 ms sau BackSpace cuối. Đường XIM không dùng
+  XTEST.
 
 Tắt bằng `xim-frontend = false`. Thử server đang chạy:
 
@@ -188,6 +192,22 @@ XMODIFIERS=@im=fcitx cargo run --example xim_probe -- nothing "tieengs "
 
 Hoặc chạy riêng các frontend D-Bus và XIM, không cần compositor (đã dừng ukey chính, hoặc trong một
 session bus riêng bằng `dbus-run-session`): `ukey --no-wayland`.
+
+## Gõ bằng phím XTEST
+
+App X11 chạy trên XWayland qua module fcitx5 (báo display `x11:`): BackSpace giả rồi commit thì hai
+thứ đi hai đường khác nhau tới app, app có thể áp chữ trước khi xử lý BackSpace (ra chữ không dấu). Với
+các app này ukey gõ **cả BackSpace lẫn chữ mới bằng phím thật qua XTEST**: chúng nằm chung hàng đợi
+phím của X server, app nhận đúng thứ tự, không phải chờ. App XIM không đi đường này.
+
+- Chữ không có trên bàn phím (chữ có dấu…) được gán tạm vào keycode trống của XWayland (thường còn
+  chừng 15 cái), giữ lại để dùng lần sau. Chỉ đổi bảng phím của XWayland: keymap của KDE không đổi,
+  app Wayland không bị ảnh hưởng.
+- Phím XTEST tới app rồi app lại chuyển cho ukey; ukey nhận ra keycode của mình và trả nguyên cho app.
+  Phím người dùng gõ trong lúc chờ các phím đó dội về được xếp hàng, xử lý sau.
+- App không chuyển phím dội về sau 500 ms, hoặc thiếu keycode trống: ô đó quay về BackSpace giả.
+
+Tắt bằng `xtest = false`.
 
 ## Gõ tắt
 

@@ -16,3 +16,4 @@ pub mod fcitx5;
 pub mod ibus;
 pub mod wayland;
 pub mod xim;
+pub mod xtest;

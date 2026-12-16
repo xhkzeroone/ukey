@@ -328,7 +328,7 @@ mod tests {
     use std::sync::Arc;
 
     const SHIFT: u32 = 1;
-    const WAIT: Action = Action::Wait(Duration::from_millis(10));
+    const WAIT: Action = Action::Wait(Duration::from_millis(20));
 
     fn setup() -> (Arc<Shared>, Session) {
         let shared = Shared::new(Config {
@@ -408,7 +408,11 @@ mod tests {
         let (out, _) = type_text(&shared, &mut s, "ba");
         assert_eq!(screen(&out), "ba");
         let (out, _) = type_text(&shared, &mut s, "a");
-        assert_eq!(out, [bs(1), WAIT, commit("â")], "chưa có surrounding_text");
+        assert_eq!(
+            out,
+            [bs(1), WAIT, commit("â")],
+            "chưa có surrounding_text: chờ 20 ms"
+        );
 
         s.set_surrounding("xin chào bâ".into(), 11, 11);
         let (out, _) = type_text(&shared, &mut s, "s");

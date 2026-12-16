@@ -20,6 +20,7 @@ use zbus::{ObjectServer, interface};
 
 use self::input_context::InputContext;
 use super::bus::{self, Clients, Error};
+use super::xtest::{self, Echo};
 use crate::core::session::Session;
 use crate::state::{Notify, Shared};
 
@@ -73,7 +74,17 @@ impl InputMethod {
             .iter()
             .find(|(key, _)| key == "program")
             .map_or("?", |(_, value)| value.as_str());
-        log::debug!("fcitx5: input context {id} cho {program:?} ({owner})");
+        let display = args
+            .iter()
+            .find(|(key, _)| key == "display")
+            .map_or("", |(_, value)| value.as_str());
+        log::debug!("fcitx5: input context {id} cho {program:?} ({owner}, display {display:?})");
+        // App chạy trên XWayland: xóa và chèn bằng phím XTEST (xem `frontend::xtest`).
+        let xtest = if display.starts_with("x11") && self.shared.config().xtest {
+            xtest::global()
+        } else {
+            None
+        };
 
         let ic = InputContext {
             session: Session::new(&self.shared),
@@ -81,6 +92,8 @@ impl InputMethod {
             notify: self.notify.clone(),
             clients: self.clients.clone(),
             owner: owner.clone(),
+            xtest,
+            echo: Echo::default(),
         };
         server.at(&path, ic).await?;
         self.clients.add(&owner, path.clone());

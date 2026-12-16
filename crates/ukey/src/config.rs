@@ -88,6 +88,10 @@ pub struct Config {
     /// Làm server XIM tên `fcitx` trên XWayland cho app X11 chỉ biết XIM (Java, Wine, xterm…).
     /// Đọc lúc khởi động.
     pub xim_frontend: bool,
+    /// App X11 qua module fcitx5 (chạy trên XWayland; không áp cho XIM): gõ cả BackSpace lẫn chữ mới bằng phím thật qua XTEST (chữ có dấu
+    /// gán tạm vào keycode trống của XWayland), đi chung một đường nên không phải chờ. Đọc lúc
+    /// khởi động.
+    pub xtest: bool,
     pub macro_enabled: bool,
     /// Mức log ghi vào journal (`journalctl --user -f | grep ukey`). Đọc lúc khởi động.
     pub log_level: LogLevel,
@@ -104,7 +108,7 @@ impl Default for Config {
             auto_restore: true,
             toggle_key: ToggleKey::CtrlShift,
             start_in_vietnamese: true,
-            backspace_wait_ms: 10,
+            backspace_wait_ms: 20,
             preedit_apps: vec!["libreoffice".into(), "soffice".into()],
             surrounding_delete_apps: vec!["firefox".into()],
             window_tracking: true,
@@ -112,6 +116,7 @@ impl Default for Config {
             fcitx4_frontend: true,
             ibus_frontend: true,
             xim_frontend: true,
+            xtest: true,
             macro_enabled: true,
             log_level: LogLevel::Info,
             macros: BTreeMap::new(),

@@ -5,7 +5,7 @@
 //! liền sau BackSpace hay phải chờ một chút:
 //! - App đã báo lại `surrounding_text` sau lần gửi trước, và chữ ngay trước con trỏ đúng là chữ đã
 //!   gửi: app theo kịp, chèn liền.
-//! - Không thì chèn sau BackSpace cuối `backspace-wait-ms` (10 ms, như ArecaIME). Nhiều app
+//! - Không thì chèn sau BackSpace cuối `backspace-wait-ms` (20 ms). Nhiều app
 //!   (LibreOffice…) áp chữ commit ngay khi nhận nhưng xếp hàng phím: gửi liền thì BackSpace tới sau
 //!   và xóa luôn chữ mới. Lúc chờ, phím mới nằm trong hàng đợi; vòng poll hẹn giờ để chèn đúng lúc.
 //!
@@ -263,7 +263,7 @@ impl<P: Protocol> App<P> {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use crate::config::Config;
     use crate::frontend::wayland::{App, KEY_BACKSPACE, KEY_PRESSED, Mode, Protocol, Purpose};
@@ -479,6 +479,8 @@ mod tests {
         app.replace_shown("viê".into());
         assert_eq!(app.proto.take(), ["BS"], "chưa chèn ngay sau BackSpace");
         assert!(app.busy());
+        let wait = app.deferred_at().unwrap() - Instant::now();
+        assert!(wait > Duration::from_millis(15), "chờ 20 ms");
         assert!(!app.ready(), "chưa tới giờ: phím sau phải đợi");
         assert!(app.proto.take().is_empty());
         due(&mut app);
@@ -487,10 +489,36 @@ mod tests {
         assert!(!app.busy());
     }
 
+    /// Thời gian còn phải chờ trước khi chèn chữ đang hẹn.
+    fn wait_left(app: &App<Fake>) -> Duration {
+        app.deferred_at().unwrap() - Instant::now()
+    }
+
+    #[test]
+    fn never_matching_surrounding_waits_like_none() {
+        // plasmashell: có gửi surrounding_text nhưng không bao giờ có chữ vừa gửi.
+        let mut app = field("vie", Purpose::Text);
+        report(&mut app, "abc");
+        app.replace_shown("viê".into());
+        assert_eq!(app.proto.take(), ["BS"]);
+        assert!(wait_left(&app) > Duration::from_millis(15), "chờ 20 ms");
+        due(&mut app);
+        assert!(app.ready());
+        assert_eq!(app.proto.take(), ["commit ê"]);
+    }
+
     #[test]
     fn stale_or_wrong_surrounding_also_waits() {
         let mut app = field("vi", Purpose::Text);
         report(&mut app, "vi");
+        // Ô đã từng báo khớp: lần nào lệch vẫn chờ 20 ms.
+        app.replace_shown("vị".into());
+        assert_eq!(app.proto.take(), ["BS", "commit ị"]);
+        app.replace_shown("vi".into());
+        app.proto.take();
+        due(&mut app);
+        assert!(app.ready());
+        app.proto.take();
         app.replace_shown("vie".into());
         assert_eq!(app.proto.take(), ["commit e"]);
         app.replace_shown("viê".into());
@@ -506,6 +534,7 @@ mod tests {
         report(&mut app, "vie");
         app.replace_shown("viế".into());
         assert_eq!(app.proto.take(), ["BS"], "báo lại nhưng sai chữ");
+        assert!(wait_left(&app) > Duration::from_millis(15), "vẫn chờ 20 ms");
 
         due(&mut app);
         assert!(app.ready());
