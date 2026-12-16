@@ -11,7 +11,7 @@ Không dùng `unsafe` (`#![forbid(unsafe_code)]` ở mọi crate).
 
 ```
 crates/
-  ukey-engine/   Telex/VNI thuần Rust, không I/O, có test
+  ukey-engine/   Telex/VNI thuần Rust (bamboo-core như ArecaIME), không I/O, có test
   ukey/src/
     main.rs        khởi động các frontend theo cấu hình
     config.rs      đọc/ghi ~/.config/ukey/config.toml
@@ -31,6 +31,23 @@ data/ukey.desktop            để KWin liệt kê ukey trong mục Virtual Keyb
 data/config.example.toml     cấu hình mẫu có chú thích
 PKGBUILD                     đóng gói cho Arch/CachyOS
 ```
+
+## Bộ gõ
+
+`ukey-engine` là bản port sang Rust của [bamboo-core](https://github.com/BambooEngine/bamboo-core)
+(MIT, xem `crates/ukey-engine/LICENSE-BAMBOO`), lõi mà ArecaIME dùng, cộng thẳng vào engine các xử
+lý Areca đặt trong `bamboo-bridge`:
+
+- Telex là Telex 2 như Areca: `w` đứng một mình ra `ư`, `[` `]` ra `ơ` `ư`, `{` `}` ra `Ơ` `Ư`.
+- Khôi phục ngay lúc gõ: chữ có dấu mà không còn có thể là tiếng Việt thì hiện lại đúng các phím đã
+  gõ (`windows`, `awbc`), không đợi hết từ. Chữ không có dấu thì giữ nguyên: `tesst` ra `test`.
+- Xóa lùi một từ đã khôi phục mà phần còn lại gõ lại được thành tiếng Việt thì gõ lại (`awbc` xóa
+  hai lần thành `ă`).
+- Hết từ mà chữ có dấu sai chính tả thì trả về đúng các phím đã gõ.
+
+`tests/data/areca_cases.tsv` là kết quả từng phím của engine Go thật của Areca cho 5054 chuỗi phím
+(1000 từ của Unikey, từ tiếng Anh, chuỗi ngẫu nhiên có xóa lùi, Telex và VNI, hai kiểu đặt dấu);
+`tests/areca.rs` đòi ukey khớp từng phím.
 
 ## Build và thử
 
@@ -80,38 +97,36 @@ và thoát.
 
 Trên KDE mọi thứ đi qua `zwp_input_method_context_v1`; KWin chuyển tiếp sang `text-input-v3` của
 ứng dụng (wlroots: `zwp_input_method_v2`, cùng cách làm bên dưới).
-Không có `sleep`: mọi chỗ phải chờ đều chờ app xác nhận qua `surrounding_text`.
+Không có `sleep`: chỗ nào phải chờ thì vòng lặp chính `poll` socket Wayland có hạn giờ, phím mới nằm
+trong hàng đợi, không mất phím.
 
-- **Gõ trực tiếp** (mặc định): chữ được chốt ngay. Khi từ đổi (`tiêng` → `tiếng`), ukey chỉ thay phần
-  đuôi khác nhau: gửi 3 phím BackSpace xóa `êng` rồi `commit_string` chèn `ếng`.
-  - Xóa bằng phím BackSpace (`delete-method = "backspace"`, học từ ArecaIME) vì app nào cũng xử lý nó như
-    người dùng tự bấm. `delete_surrounding_text` thì có app bỏ qua mà vẫn báo `surrounding_text` như đã
-    xóa: terminal trong VSCode (xterm.js) xóa chữ trong textarea ẩn nhưng không gửi xuống shell, Konsole
-    thì bỏ qua hẳn. Shift/Ctrl đang giữ được nhả tạm trong lúc gửi BackSpace.
-    `delete-method = "surrounding"` để quay về cách cũ.
-  Trước khi xóa, ukey **xác nhận** chữ ngay trước con trỏ (theo `surrounding_text` app gửi lại) đúng là
-  chữ nó đã gửi. Phím mới nằm trong hàng đợi, vòng lặp chính `poll` socket Wayland có hạn giờ (150 ms)
-  tới khi app xác nhận.
-  - App trả lời nhưng không chứa chữ vừa gửi, hoặc không trả lời: không xóa gì, riêng ô đó chuyển sang
-    preedit tới khi rời ô. Các ô khác trong app vẫn gõ trực tiếp; lần sau vào lại ô đó thì thử lại từ đầu
-    (từ đầu tiên có thể hỏng). App nào ô nào cũng lỗi (LibreOffice) thì thêm vào `preedit-apps`.
-  - Chữ đã xác nhận nhưng sau đó con trỏ đi chỗ khác (bấm chuột): bỏ từ cũ, phím mới bắt đầu từ mới.
-  - Gợi ý tự hoàn thành (ô tìm kiếm, thanh địa chỉ của Chromium/Electron): app chọn sẵn phần gợi ý ngay
-    sau chữ vừa gõ. ukey nhận ra hình dạng này (học từ ArecaIME). Khi cần sửa chữ, nó gõ marker `·` đè lên
-    gợi ý, chờ app xác nhận rồi xóa marker cùng phần đuôi cũ. Phím kết thúc từ (dấu cách…) được giữ lại
-    tới khi đổi chữ xong.
-  - Ô URL (thanh địa chỉ) vẫn gõ tiếng Việt vì nó cũng là ô tìm kiếm. Gợi ý trong ô này có thể không hiện
-    trong `surrounding_text`, nên lần nào cần xóa cũng gõ marker trước.
-  - Ô tự báo là terminal (`content_type` purpose terminal: foot, terminal GTK4…) dùng preedit ngay từ đầu.
+Chỉ có hai cách, ở mọi đường (Wayland, fcitx5, fcitx 4, IBus, XIM):
+
+- **Gõ trực tiếp**, mọi ô trừ terminal: chữ được chốt ngay. Khi từ đổi (`tiêng` → `tiếng`),
+  ukey chỉ thay phần đuôi khác nhau: gửi 3 phím BackSpace xóa `êng` rồi `commit_string` chèn `ếng`.
+  - Xóa bằng phím BackSpace (học từ ArecaIME) vì app nào cũng xử lý nó như người dùng tự bấm. Không
+    dùng `delete_surrounding_text`: có app bỏ qua mà vẫn báo `surrounding_text` như đã xóa (terminal
+    trong VSCode, Konsole). Shift/Ctrl đang giữ được nhả tạm trong lúc gửi BackSpace.
+  - Không chờ app xác nhận trước khi xóa. `surrounding_text` chỉ quyết định chèn chữ mới lúc nào:
+    - App đã báo lại `surrounding_text` sau lần gửi trước, và chữ ngay trước con trỏ đúng là chữ đã gửi
+      (app theo kịp): chèn liền sau BackSpace.
+    - Không thì (ô không gửi `surrounding_text`, app chưa kịp báo lại, hoặc báo sai) chèn sau BackSpace
+      cuối 10 ms (`backspace-wait-ms`, như ArecaIME). LibreOffice và nhiều app khác áp chữ commit ngay
+      khi nhận nhưng xếp hàng phím: gửi liền thì BackSpace xóa luôn chữ mới, ra chữ không dấu.
+      Phím gõ tiếp và phím kết thúc từ (dấu cách…) đợi tới khi chèn xong.
+  - Ô URL (thanh địa chỉ) vẫn gõ tiếng Việt vì nó cũng là ô tìm kiếm. App chọn sẵn phần gợi ý tự hoàn
+    thành ngay sau chữ vừa gõ, và gợi ý có thể không hiện trong `surrounding_text`. Phím BackSpace đầu
+    tiên sẽ chỉ xóa gợi ý, nên lần nào cần xóa ukey cũng gõ marker `·` đè lên trước, rồi xóa marker cùng
+    phần đuôi cũ (học từ ArecaIME). Các ô khác không dùng marker.
+  - Ô tự báo là terminal (`content_type` purpose terminal: foot, terminal GTK4…) dùng preedit.
     Konsole không báo cái này. Nhận diện theo vai trò AT-SPI như ArecaIME cần bật accessibility cho mọi
     app, nên ukey không làm.
-- **Preedit**: từ đang gõ nằm trong vùng gạch chân, chốt bằng `commit_string` khi hết từ.
-  Tự dùng khi ứng dụng không gửi `surrounding_text`, hoặc khi cửa sổ đang focus khớp `preedit-apps`
-  (mặc định trống, tự thêm app cần preedit).
+- **Preedit**, chỉ ô terminal: từ đang gõ nằm trong vùng gạch chân, chốt bằng `commit_string` khi
+  hết từ.
 
-Để biết cửa sổ nào đang focus, ukey nạp một KWin script nhỏ qua D-Bus (`org.kde.KWin /Scripting`).
-Script báo `resourceClass` và tiêu đề cửa sổ về D-Bus service `io.github.ukey`.
-Tắt bằng `window-tracking = false` nếu không muốn; khi đó chỉ còn dự phòng theo `surrounding_text`.
+Để log ghi được tên app (`journalctl --user -f | grep ukey`), ukey nạp một KWin script nhỏ qua D-Bus
+(`org.kde.KWin /Scripting`). Script báo `resourceClass` và tiêu đề cửa sổ về D-Bus service
+`io.github.ukey`. Tắt bằng `window-tracking = false` nếu không muốn.
 
 ## App X11 và app dùng module fcitx5
 
@@ -129,9 +144,11 @@ printf '[Desktop Entry]\nType=Application\nName=Fcitx 5\nExec=/usr/bin/fcitx5\nH
 
 Kiểm tra ai đang giữ tên: `busctl --user status org.fcitx.Fcitx5 | grep Comm`.
 
-Ở đường này ukey luôn dùng preedit. Theo cách của fcitx5: app báo `Reset` (con trỏ nhảy) thì bỏ từ
-đang gõ; mất focus thì chốt từ nếu app nhận được (cờ `ClientUnfocusCommit`). Tắt bằng
-`fcitx-frontend = false` nếu muốn để fcitx5 thật phục vụ các app đó.
+Ở đường này ukey gõ y như trên: BackSpace giả gửi bằng tín hiệu `ForwardKey`, chữ bằng
+`CommitString`; app gửi `SetSurroundingText` khớp thì chèn liền, không thì chờ 10 ms (lúc chờ, ukey
+chưa trả lời `ProcessKeyEvent`, nên phím sau của ô đó xếp hàng). Ô URL (cờ `Url`) có marker, ô terminal
+(cờ `Terminal`) dùng preedit. App báo `Reset` (con trỏ nhảy) thì bỏ từ đang gõ, không xóa gì. Tắt
+bằng `fcitx-frontend = false` nếu muốn để fcitx5 thật phục vụ các app đó.
 
 ## App dùng module fcitx 4 hoặc IBus
 
@@ -144,6 +161,9 @@ Cùng cách trên, ukey còn giả làm:
   `GTK_IM_MODULE=ibus IBUS_USE_PORTAL=1` (cần cài module IBus cho GTK/Qt). Đừng chạy ibus-daemon cùng
   lúc. Tắt bằng `ibus-frontend = false`.
 
+Hai đường này gõ như fcitx5 (`ForwardKey`/`ForwardKeyEvent` cho BackSpace). IBus: ukey không xin
+`surrounding_text`, nên lần sửa nào cũng chờ 10 ms; ô terminal (purpose terminal) dùng preedit.
+
 Kiểm tra ai đang giữ tên: `busctl --user status org.freedesktop.portal.IBus | grep Comm`.
 
 ## App X11 chỉ biết XIM
@@ -151,9 +171,9 @@ Kiểm tra ai đang giữ tên: `busctl --user status org.freedesktop.portal.IBu
 App X11 không có module GTK/Qt của fcitx5 (Java/JetBrains, Wine, xterm, Tk…) tìm server XIM theo
 `XMODIFIERS=@im=fcitx`. ukey làm server XIM tên `fcitx` trên XWayland (thư viện `xim` + `x11rb`, thuần Rust):
 
-- App tự vẽ preedit (kiểu on-the-spot): chữ đang gõ là preedit, hết từ thì commit.
-- App không vẽ preedit (over-the-spot, root): gõ trực tiếp. Chữ commit ngay, sửa chữ bằng cách gửi trả
-  app phím BackSpace giả rồi commit phần mới (`tieengs` → `t i e ⌫ ê n g ⌫⌫⌫ ếng`).
+- Kiểu nào cũng gõ trực tiếp (XIM không cho biết ô nào là terminal hay URL): chữ commit ngay, sửa chữ
+  bằng cách gửi trả app phím BackSpace giả rồi commit phần mới (`tieengs` → `t i e ⌫ ê n g ⌫⌫⌫ ếng`).
+  XIM không có `surrounding_text`, nên phần mới luôn chờ 10 ms sau BackSpace cuối.
 
 Tắt bằng `xim-frontend = false`. Thử server đang chạy:
 
@@ -177,9 +197,11 @@ vn = "Việt Nam"
 
 ## Hạn chế hiện tại
 
-- Gõ trực tiếp: mỗi phím chờ app xác nhận phím trước (thường vài mili giây). Bấm chuột sang chỗ khác
-  giữa một từ thì từ đó không sửa tiếp được nữa (gõ tiếp sẽ bắt đầu từ mới).
-- Preedit: chuyển cửa sổ khi đang gõ dở một từ có thể làm mất từ đó.
+- Gõ trực tiếp không kiểm tra chữ trước con trỏ trước khi xóa: bấm chuột sang chỗ khác giữa một từ mà
+  app không báo reset thì lần sửa kế tiếp có thể xóa nhầm.
+- Ô URL mà app không báo là URL thì không có marker: gợi ý tự hoàn thành có thể nuốt phím BackSpace
+  đầu tiên.
+- Preedit (ô terminal): chuyển cửa sổ khi đang gõ dở một từ có thể làm mất từ đó.
 - Giữ phím chữ/Backspace khi đang soạn từ không tự lặp.
 - XIM gõ trực tiếp không kiểm tra được chữ trước con trỏ: bấm chuột sang chỗ khác giữa một từ mà app
   không báo reset thì lần sửa kế tiếp có thể xóa nhầm.
@@ -189,5 +211,8 @@ vn = "Việt Nam"
 - Wayland v2 (Sway, Hyprland…) mới thử bằng test, chưa thử trên compositor thật.
 - Sửa tay `config.toml` lúc ukey đang chạy: có hiệu lực khi đổi gì đó trên menu khay hoặc khởi động
   lại ukey. Menu khay chỉ ghi lại khóa vừa đổi, giữ nguyên chú thích và phần sửa tay.
-- Từ tiếng Anh trùng một âm tiết tiếng Việt hợp lệ không khôi phục được (`Rust` → `Rút`).
+- Từ tiếng Anh trùng một âm tiết tiếng Việt hợp lệ không khôi phục được (`Rust` → `Rút`). Từ có chữ
+  hủy dấu ở giữa ra như Areca: `office` thành `ofice`, `coffee` thành `cofee` (gõ `offfice`,
+  `cofffee`).
+- Telex gõ `[` `]` ra `ơ` `ư` như Areca; muốn gõ ngoặc vuông thì chuyển sang tiếng Anh.
 - Chưa có cửa sổ cấu hình đồ họa: dùng menu icon và file TOML.

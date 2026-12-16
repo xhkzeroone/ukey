@@ -11,7 +11,7 @@ use zbus::{ObjectServer, interface};
 use super::text::ibus_text;
 use crate::core::session::{
     Action, CAP_CLIENT_UNFOCUS_COMMIT, CAP_DIALABLE, CAP_DIGIT, CAP_EMAIL, CAP_NUMBER,
-    CAP_PASSWORD, CAP_URL, Session,
+    CAP_PASSWORD, CAP_TERMINAL, CAP_URL, Session,
 };
 use crate::frontend::bus::{self, Clients};
 use crate::state::{Notify, Shared};
@@ -33,6 +33,10 @@ const PURPOSE_URL: u32 = 5;
 const PURPOSE_EMAIL: u32 = 6;
 const PURPOSE_PASSWORD: u32 = 8;
 const PURPOSE_PIN: u32 = 9;
+const PURPOSE_TERMINAL: u32 = 10;
+/// Keysym X11 và mã phím (evdev) của BackSpace cho `ForwardKeyEvent`.
+const KEYSYM_BACKSPACE: u32 = 0xff08;
+const KEYCODE_BACKSPACE: u32 = 14;
 
 /// Loại ô của IBus thành bit capability kiểu fcitx mà [`Session`] hiểu.
 fn purpose_caps(purpose: u32) -> u64 {
@@ -43,6 +47,7 @@ fn purpose_caps(purpose: u32) -> u64 {
         PURPOSE_URL => CAP_URL,
         PURPOSE_EMAIL => CAP_EMAIL,
         PURPOSE_PASSWORD | PURPOSE_PIN => CAP_PASSWORD,
+        PURPOSE_TERMINAL => CAP_TERMINAL,
         _ => 0,
     }
 }
@@ -80,7 +85,9 @@ impl InputContext {
             .set_capability(purpose_caps(self.purpose) | unfocus);
     }
 
-    /// Báo cho client theo đúng thứ tự; tín hiệu đi trước câu trả lời của phương thức.
+    /// Báo cho client theo đúng thứ tự; tín hiệu đi trước câu trả lời của phương thức. Lúc chờ,
+    /// phương thức chưa trả lời và phím sau của ô này xếp hàng sau đó. Không xin
+    /// `surrounding_text`, nên chữ mới sau BackSpace luôn chờ `backspace-wait-ms`.
     async fn apply(&self, emitter: &SignalEmitter<'_>, actions: Vec<Action>) -> zbus::Result<()> {
         for action in actions {
             match action {
@@ -103,6 +110,22 @@ impl InputContext {
                 }
                 Action::Commit(text) => {
                     Self::commit_text(emitter, &ibus_text(&text, false)?).await?
+                }
+                Action::Backspace(count) => {
+                    for _ in 0..count {
+                        for state in [0, RELEASE_MASK] {
+                            Self::forward_key_event(
+                                emitter,
+                                KEYSYM_BACKSPACE,
+                                KEYCODE_BACKSPACE,
+                                state,
+                            )
+                            .await?;
+                        }
+                    }
+                }
+                Action::Wait(wait) => {
+                    async_io::Timer::after(wait).await;
                 }
                 Action::Toggle => bus::toggle(&self.shared, &self.notify),
             }
@@ -202,6 +225,14 @@ impl InputContext {
 
     #[zbus(signal)]
     async fn commit_text(emitter: &SignalEmitter<'_>, text: &Value<'_>) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn forward_key_event(
+        emitter: &SignalEmitter<'_>,
+        keyval: u32,
+        keycode: u32,
+        state: u32,
+    ) -> zbus::Result<()>;
 
     #[zbus(signal)]
     async fn update_preedit_text(

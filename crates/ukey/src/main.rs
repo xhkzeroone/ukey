@@ -140,15 +140,6 @@ fn diagnose(shared: Arc<Shared>) {
     match shared.active_window().split_once('\n') {
         Some((app, caption)) => {
             println!("cửa sổ đang focus: app = {app:?}, tiêu đề = {caption:?}");
-            let preedit = shared.config().wants_preedit(&shared.active_window());
-            println!(
-                "app này dùng: {}",
-                if preedit {
-                    "preedit"
-                } else {
-                    "cấu hình chung"
-                }
-            );
         }
         None => println!("KWin không báo về trong 3 giây (script không chạy?)"),
     }

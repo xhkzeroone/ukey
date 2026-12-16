@@ -64,16 +64,6 @@ impl Protocol for V1 {
         }
     }
 
-    fn delete_and_commit(&self, delete: usize, insert: &str) {
-        if let Some(ctx) = &self.context {
-            if delete > 0 {
-                ctx.delete_surrounding_text(-(delete as i32), delete as u32);
-            }
-            // Lệnh xóa chỉ có hiệu lực cùng với commit_string kế tiếp, nên luôn gửi kể cả chuỗi rỗng.
-            ctx.commit_string(self.serial, insert.to_owned());
-        }
-    }
-
     fn key(&self, serial: u32, time: u32, key: u32, state: u32) {
         if let Some(ctx) = &self.context {
             ctx.key(serial, time, key, state);
@@ -154,7 +144,7 @@ impl Dispatch<ZwpInputMethodContextV1, ()> for App<V1> {
                 anchor,
             } => app.on_surrounding(text, cursor, anchor),
             // Ứng dụng tự xóa trạng thái soạn (bấm chuột chỗ khác, đổi ô…): bỏ từ đang gõ.
-            zwp_input_method_context_v1::Event::Reset => app.abandon_word(),
+            zwp_input_method_context_v1::Event::Reset => app.on_reset(),
             zwp_input_method_context_v1::Event::ContentType { hint, purpose: p } => {
                 log::debug!("content_type: purpose {p}, hint {hint:#x}");
                 app.on_purpose(purpose(p));

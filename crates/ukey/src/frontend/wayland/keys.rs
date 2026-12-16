@@ -75,8 +75,8 @@ impl<P: Protocol> App<P> {
             return;
         }
         self.sync_config();
-        if self.after_marker.is_some() {
-            // Đổi cấu hình vừa kết thúc từ và phải gõ marker: xử lý phím này sau khi đổi chữ xong.
+        if self.busy() {
+            // Đổi cấu hình vừa kết thúc từ, chữ mới còn chờ chèn: xử lý phím này sau khi chèn xong.
             self.requeue(serial, time, key, raw_state);
             return;
         }
@@ -108,9 +108,9 @@ impl<P: Protocol> App<P> {
         self.finish_then_pass(ch, serial, time, key, raw_state);
     }
 
-    /// Kết thúc từ rồi chuyển phím cho app. Nếu kết thúc từ phải gõ marker trước thì giữ phím lại
-    /// tới khi đổi chữ xong, để phím (dấu cách…) không chen vào giữa marker và lệnh xóa.
-    fn finish_then_pass(
+    /// Kết thúc từ rồi chuyển phím cho app. Nếu chữ mới còn chờ chèn sau BackSpace thì giữ phím lại
+    /// tới khi chèn xong, để phím (dấu cách…) không chen vào trước.
+    pub(super) fn finish_then_pass(
         &mut self,
         trigger: Option<char>,
         serial: u32,
@@ -119,15 +119,15 @@ impl<P: Protocol> App<P> {
         state: u32,
     ) {
         self.finish_word(trigger);
-        if self.after_marker.is_some() {
+        if self.busy() {
             self.requeue(serial, time, key, state);
         } else {
             self.proto.key(serial, time, key, state);
         }
     }
 
-    /// Đưa phím về đầu hàng đợi để xử lý lại khi marker xong (lúc đó từ đã kết thúc, nên phím chỉ
-    /// còn được chuyển cho app).
+    /// Đưa phím về đầu hàng đợi để xử lý lại khi chữ mới đã chèn xong (lúc đó từ đã kết thúc, nên
+    /// phím chỉ còn được chuyển cho app).
     fn requeue(&mut self, serial: u32, time: u32, key: u32, state: u32) {
         self.inputs.push_front(Input::Key {
             serial,

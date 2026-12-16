@@ -35,28 +35,6 @@ pub enum ToggleKey {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum Output {
-    /// Chốt chữ ngay, sửa bằng cách xóa phần đuôi rồi `commit_string` (không gạch chân).
-    #[default]
-    Direct,
-    /// Giữ từ đang gõ trong vùng preedit (gạch chân) tới khi hết từ.
-    Preedit,
-}
-
-/// Cách xóa phần đuôi cũ khi sửa chữ ở chế độ gõ trực tiếp.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum DeleteMethod {
-    /// Gửi phím BackSpace như người dùng tự bấm: app nào cũng hiểu, kể cả terminal (xterm.js,
-    /// Konsole) vốn bỏ qua `delete_surrounding_text`.
-    #[default]
-    Backspace,
-    /// `delete_surrounding_text` của giao thức input method.
-    Surrounding,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub enum LogLevel {
     Error,
     Warn,
@@ -85,10 +63,11 @@ pub struct Config {
     pub auto_restore: bool,
     pub toggle_key: ToggleKey,
     pub start_in_vietnamese: bool,
-    pub output: Output,
-    /// Gõ trực tiếp: xóa phần đuôi cũ bằng phím BackSpace hay bằng `delete_surrounding_text`.
-    pub delete_method: DeleteMethod,
-    /// Nạp KWin script để biết app nào đang focus (cần cho `preedit-apps`).
+    /// App chưa báo lại đúng chữ đã gửi thì chờ bao nhiêu mili giây sau phím BackSpace cuối rồi mới
+    /// chèn chữ mới. Nhiều app (LibreOffice…) áp chữ commit ngay mà xếp hàng phím: gửi liền thì
+    /// BackSpace xóa luôn chữ mới.
+    pub backspace_wait_ms: u64,
+    /// Nạp KWin script để biết app nào đang focus (log ghi tên app).
     pub window_tracking: bool,
     /// Nhận tên D-Bus của fcitx5 để phục vụ app X11 (OnlyOffice…) và app dùng module fcitx5.
     /// Tắt nếu muốn để fcitx5 thật làm việc đó. Đọc lúc khởi động.
@@ -102,9 +81,6 @@ pub struct Config {
     /// Làm server XIM tên `fcitx` trên XWayland cho app X11 chỉ biết XIM (Java, Wine, xterm…).
     /// Đọc lúc khởi động.
     pub xim_frontend: bool,
-    /// App luôn dùng preedit dù `output = "direct"`: so khớp không phân biệt hoa thường
-    /// với resourceClass hoặc tiêu đề cửa sổ.
-    pub preedit_apps: Vec<String>,
     pub macro_enabled: bool,
     /// Mức log ghi vào journal (`journalctl --user -f | grep ukey`). Đọc lúc khởi động.
     pub log_level: LogLevel,
@@ -121,15 +97,12 @@ impl Default for Config {
             auto_restore: true,
             toggle_key: ToggleKey::CtrlShift,
             start_in_vietnamese: true,
-            output: Output::Direct,
-            delete_method: DeleteMethod::Backspace,
+            backspace_wait_ms: 10,
             window_tracking: true,
             fcitx_frontend: true,
             fcitx4_frontend: true,
             ibus_frontend: true,
             xim_frontend: true,
-            // Không để sẵn app nào: người dùng tự thêm app cần preedit.
-            preedit_apps: Vec::new(),
             macro_enabled: true,
             log_level: LogLevel::Info,
             macros: BTreeMap::new(),
@@ -150,15 +123,6 @@ impl Config {
             },
             auto_restore: self.auto_restore,
         }
-    }
-
-    /// Cửa sổ `window` (resourceClass + tiêu đề) có nằm trong danh sách luôn dùng preedit không.
-    pub fn wants_preedit(&self, window: &str) -> bool {
-        let window = window.to_lowercase();
-        self.preedit_apps
-            .iter()
-            .map(|a| a.trim().to_lowercase())
-            .any(|a| !a.is_empty() && window.contains(&a))
     }
 
     pub fn path() -> Option<PathBuf> {
@@ -353,22 +317,9 @@ vn = "Việt Nam"
     fn example_file_parses() {
         let text = include_str!("../../../data/config.example.toml");
         let config: Config = toml::from_str(text).unwrap();
-        assert_eq!(config.preedit_apps, Config::default().preedit_apps);
         assert_eq!(
             config.macros.get("vn").map(String::as_str),
             Some("Việt Nam")
         );
-    }
-
-    #[test]
-    fn preedit_app_matching() {
-        assert!(Config::default().preedit_apps.is_empty());
-        let config = Config {
-            preedit_apps: vec!["konsole".into(), "google tài liệu".into()],
-            ..Config::default()
-        };
-        assert!(config.wants_preedit("org.kde.konsole\n~ : zsh"));
-        assert!(config.wants_preedit("firefox\nBáo cáo - Google Tài liệu"));
-        assert!(!config.wants_preedit("org.kde.kate\nmain.rs"));
     }
 }

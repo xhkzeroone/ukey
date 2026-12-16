@@ -91,16 +91,6 @@ impl Protocol for V2 {
         self.input_method.commit(self.serial);
     }
 
-    fn delete_and_commit(&self, delete: usize, insert: &str) {
-        if delete > 0 {
-            self.input_method.delete_surrounding_text(delete as u32, 0);
-        }
-        if !insert.is_empty() {
-            self.input_method.commit_string(insert.to_owned());
-        }
-        self.input_method.commit(self.serial);
-    }
-
     fn key(&self, _serial: u32, time: u32, key: u32, state: u32) {
         if self.keymap_sent {
             self.keyboard.key(time, key, state);

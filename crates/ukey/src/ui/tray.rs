@@ -5,7 +5,7 @@ use std::sync::Arc;
 use ksni::menu::{CheckmarkItem, RadioGroup, RadioItem, StandardItem};
 use ksni::{Icon, MenuItem, ToolTip};
 
-use crate::config::{Config, Method, Output, Style, ToggleKey};
+use crate::config::{Config, Method, Style, ToggleKey};
 use crate::state::Shared;
 use crate::ui::icon;
 
@@ -101,23 +101,6 @@ impl ksni::Tray for UkeyTray {
                     t.shared.update_config(|c| c.tone_style = style);
                 }),
                 options: radio(&["Dấu kiểu mới (hoà, thuý)", "Dấu kiểu cũ (hòa, thúy)"]),
-            }
-            .into(),
-            MenuItem::Separator,
-            RadioGroup {
-                selected: match config.output {
-                    Output::Direct => 0,
-                    Output::Preedit => 1,
-                },
-                select: Box::new(|t: &mut Self, i| {
-                    let output = if i == 1 {
-                        Output::Preedit
-                    } else {
-                        Output::Direct
-                    };
-                    t.shared.update_config(|c| c.output = output);
-                }),
-                options: radio(&["Gõ trực tiếp (không gạch chân)", "Gạch chân (preedit)"]),
             }
             .into(),
             MenuItem::Separator,

@@ -4,10 +4,10 @@
 //! biến mà máy đặt sẵn cho fcitx5, nên không phải sửa gì thêm. Phím tới qua `ForwardEvent` dưới dạng
 //! keycode; ta tự dịch ra keysym theo bảng phím của X server rồi đưa cho [`Session`].
 //!
-//! Cách hiện chữ tùy kiểu app chọn:
-//! - on-the-spot (`PreeditCallbacks`): app tự vẽ preedit, ta gửi PreeditDraw rồi Commit khi hết từ.
-//! - các kiểu khác (over-the-spot, root): app không vẽ preedit cho ta, nên gõ trực tiếp: chữ được
-//!   commit ngay, sửa chữ bằng cách gửi trả BackSpace giả (`ForwardEvent`) rồi commit phần mới.
+//! Kiểu nào cũng gõ trực tiếp (XIM không cho biết ô nào là terminal): chữ được commit ngay, sửa chữ
+//! bằng cách gửi trả BackSpace giả (`ForwardEvent`) rồi commit phần mới. XIM không có
+//! `surrounding_text`, nên phần mới luôn được commit sau BackSpace cuối `backspace-wait-ms`
+//! (xem [`Session`]).
 //!
 //! Bảng keycode → keysym nằm ở [`keymap`].
 
@@ -29,7 +29,7 @@ use xim::{
 };
 
 use self::keymap::Keymap;
-use crate::core::session::{Action, CAP_CLIENT_UNFOCUS_COMMIT, Session};
+use crate::core::session::{Action, Session};
 use crate::state::{Notify, Shared};
 
 /// Tên server XIM: khớp `XMODIFIERS=@im=fcitx` mà máy đặt sẵn cho fcitx5.
@@ -98,23 +98,8 @@ fn announce(conn: &RustConnection, screen_num: usize) -> Result<(), Box<dyn Erro
     Ok(())
 }
 
-/// Phần chung ở đầu hai chuỗi: (số ký tự cần xóa ở cuối `old`, phần cần chèn từ `new`).
-fn diff_chars<'a>(old: &str, new: &'a str) -> (usize, &'a str) {
-    let common: usize = old
-        .chars()
-        .zip(new.chars())
-        .take_while(|(a, b)| a == b)
-        .map(|(a, _)| a.len_utf8())
-        .sum();
-    (old[common..].chars().count(), &new[common..])
-}
-
 struct IcData {
     session: Session,
-    /// App không vẽ preedit cho ta: gõ trực tiếp.
-    direct: bool,
-    /// Chế độ trực tiếp: chữ của từ đang gõ đã commit vào app.
-    shown: String,
 }
 
 struct Handler {
@@ -131,73 +116,41 @@ impl Handler {
         actions: Vec<Action>,
         key: Option<&KeyPressEvent>,
     ) -> Result<(), ServerError> {
-        let direct = user_ic.user_data.direct;
-        let mut actions = actions.into_iter().peekable();
-        while let Some(action) = actions.next() {
+        for action in actions {
             match action {
                 Action::Toggle => {
                     let vietnamese = self.shared.toggle();
                     log::info!("chế độ: {}", if vietnamese { "V" } else { "E" });
                     (self.notify)();
                 }
-                Action::Preedit(text) if !direct => server.preedit_draw(&mut user_ic.ic, &text)?,
-                Action::Commit(text) if !direct => server.commit(&user_ic.ic, &text)?,
-                Action::Preedit(text) => {
-                    // Preedit rỗng ngay trước commit chỉ là bước dọn của preedit, ở đây bỏ qua.
-                    if text.is_empty() && matches!(actions.peek(), Some(Action::Commit(_))) {
-                        continue;
+                // Chỉ ô terminal mới có preedit; XIM không báo ô nào là terminal nên không tới đây.
+                Action::Preedit(text) => server.preedit_draw(&mut user_ic.ic, &text)?,
+                Action::Commit(text) => server.commit(&user_ic.ic, &text)?,
+                Action::Backspace(count) => match (key, self.keymap.backspace) {
+                    (Some(key), Some(code)) => {
+                        for _ in 0..count {
+                            forward_key(server, &user_ic.ic, key, code, KEY_PRESS)?;
+                            forward_key(server, &user_ic.ic, key, code, KEY_RELEASE)?;
+                        }
                     }
-                    self.replace_shown(server, user_ic, text, key)?;
-                }
-                Action::Commit(text) => {
-                    self.replace_shown(server, user_ic, text, key)?;
-                    user_ic.user_data.shown.clear();
-                }
+                    _ => log::warn!("XIM: không xóa được {count} ký tự (thiếu phím BackSpace)"),
+                },
+                // Luồng XIM riêng: ngủ chỉ làm phím sau nằm chờ trong hàng đợi X, không mất phím.
+                Action::Wait(wait) => std::thread::sleep(wait),
             }
         }
         Ok(())
     }
 
-    /// Chế độ trực tiếp: đổi chữ đã commit của từ đang gõ thành `new`, chỉ sửa phần đuôi khác nhau.
-    fn replace_shown<S: ServerCore>(
-        &self,
-        server: &mut S,
-        user_ic: &mut UserInputContext<IcData>,
-        new: String,
-        key: Option<&KeyPressEvent>,
-    ) -> Result<(), ServerError> {
-        let (delete, insert) = diff_chars(&user_ic.user_data.shown, &new);
-        if delete > 0 {
-            match (key, self.keymap.backspace) {
-                (Some(key), Some(code)) => {
-                    for _ in 0..delete {
-                        forward_key(server, &user_ic.ic, key, code, KEY_PRESS)?;
-                        forward_key(server, &user_ic.ic, key, code, KEY_RELEASE)?;
-                    }
-                }
-                _ => log::warn!("XIM: không xóa được {delete} ký tự (thiếu phím BackSpace)"),
-            }
-        }
-        if !insert.is_empty() {
-            server.commit(&user_ic.ic, insert)?;
-        }
-        user_ic.user_data.shown = new;
-        Ok(())
-    }
-
-    /// Bỏ từ đang gõ mà không sửa gì trong app (con trỏ đã nhảy hoặc app mất focus).
+    /// Bỏ từ đang gõ mà không sửa gì trong app (con trỏ đã nhảy).
     fn abandon<S: ServerCore>(
         &self,
         server: &mut S,
         user_ic: &mut UserInputContext<IcData>,
     ) -> Result<(), ServerError> {
-        let data = &mut user_ic.user_data;
-        data.session.reset(&mut Vec::new());
-        data.shown.clear();
-        if !data.direct {
-            server.preedit_draw(&mut user_ic.ic, "")?;
-        }
-        Ok(())
+        let mut out = Vec::new();
+        user_ic.user_data.session.reset(&mut out);
+        self.apply(server, user_ic, out, None)
     }
 }
 
@@ -240,24 +193,9 @@ impl<S: ServerCore<XEvent = KeyPressEvent>> ServerHandler<S> for Handler {
     type InputStyleArray = [InputStyle; 6];
 
     fn new_ic_data(&mut self, _server: &mut S, style: InputStyle) -> Result<IcData, ServerError> {
-        let direct = !style.contains(InputStyle::PREEDIT_CALLBACKS);
-        log::debug!(
-            "XIM: input context mới ({style:?}): {}",
-            if direct {
-                "gõ trực tiếp"
-            } else {
-                "preedit"
-            }
-        );
-        let mut session = Session::new(&self.shared);
-        if !direct {
-            // Xlib nhận commit cả sau khi mất focus: chốt từ thay vì bỏ.
-            session.set_capability(CAP_CLIENT_UNFOCUS_COMMIT);
-        }
+        log::debug!("XIM: input context mới ({style:?})");
         Ok(IcData {
-            session,
-            direct,
-            shown: String::new(),
+            session: Session::new(&self.shared),
         })
     }
 
@@ -321,10 +259,7 @@ impl<S: ServerCore<XEvent = KeyPressEvent>> ServerHandler<S> for Handler {
         server: &mut S,
         user_ic: &mut UserInputContext<IcData>,
     ) -> Result<(), ServerError> {
-        if user_ic.user_data.direct {
-            // Chữ đã nằm trong app; đừng gửi BackSpace khi focus có thể đã sang chỗ khác.
-            return self.abandon(server, user_ic);
-        }
+        // Chữ đã nằm trong app; đừng gửi BackSpace khi focus có thể đã sang chỗ khác.
         let mut out = Vec::new();
         user_ic.user_data.session.focus_out(&mut out);
         self.apply(server, user_ic, out, None)
@@ -424,7 +359,7 @@ mod tests {
         }
     }
 
-    fn setup(direct: bool) -> (Handler, Recorder, UserInputContext<IcData>) {
+    fn setup(style: InputStyle) -> (Handler, Recorder, UserInputContext<IcData>) {
         let shared = Shared::new(Config {
             start_in_vietnamese: true,
             ..Config::default()
@@ -435,11 +370,6 @@ mod tests {
             keymap: keymap(),
         };
         let mut server = Recorder::default();
-        let style = if direct {
-            InputStyle::PREEDIT_NOTHING
-        } else {
-            InputStyle::PREEDIT_CALLBACKS
-        };
         let data = handler.new_ic_data(&mut server, style).unwrap();
         let one = NonZeroU16::new(1).unwrap();
         let ic = InputContext::new(1, one, one, "vi_VN".into());
@@ -472,15 +402,8 @@ mod tests {
     }
 
     #[test]
-    fn diff_counts_chars_not_bytes() {
-        assert_eq!(diff_chars("tiêng", "tiếng"), (3, "ếng"));
-        assert_eq!(diff_chars("vie", "viê"), (1, "ê"));
-        assert_eq!(diff_chars("", "a"), (0, "a"));
-    }
-
-    #[test]
     fn direct_mode_commits_and_fixes_with_backspace() {
-        let (mut handler, mut server, mut ic) = setup(true);
+        let (mut handler, mut server, mut ic) = setup(InputStyle::PREEDIT_NOTHING);
         let handled = type_text(&mut handler, &mut server, &mut ic, "vieet ");
         assert_eq!(handled, vec![true, true, true, true, true, false]);
         assert_eq!(
@@ -488,12 +411,11 @@ mod tests {
             vec!["+v", "+i", "+e", "⌫", "+ê", "+t"],
             "dấu cách không nuốt: thư viện tự gửi trả cho app"
         );
-        assert!(ic.user_data.shown.is_empty());
     }
 
     #[test]
     fn direct_mode_tone_rewrites_tail() {
-        let (mut handler, mut server, mut ic) = setup(true);
+        let (mut handler, mut server, mut ic) = setup(InputStyle::PREEDIT_NOTHING);
         type_text(&mut handler, &mut server, &mut ic, "tieengs");
         assert_eq!(
             summary(&server.sent)[5..],
@@ -503,7 +425,7 @@ mod tests {
 
     #[test]
     fn direct_mode_reset_forgets_without_deleting() {
-        let (mut handler, mut server, mut ic) = setup(true);
+        let (mut handler, mut server, mut ic) = setup(InputStyle::PREEDIT_NOTHING);
         type_text(&mut handler, &mut server, &mut ic, "vie");
         server.sent.clear();
         handler.handle_reset_ic(&mut server, &mut ic).unwrap();
@@ -512,9 +434,9 @@ mod tests {
     }
 
     #[test]
-    fn callbacks_mode_uses_preedit() {
-        let (mut handler, mut server, mut ic) = setup(false);
+    fn callbacks_style_also_types_directly() {
+        let (mut handler, mut server, mut ic) = setup(InputStyle::PREEDIT_CALLBACKS);
         type_text(&mut handler, &mut server, &mut ic, "as ");
-        assert_eq!(summary(&server.sent), vec!["~a", "~á", "~", "+á"]);
+        assert_eq!(summary(&server.sent), vec!["+a", "⌫", "+á"]);
     }
 }

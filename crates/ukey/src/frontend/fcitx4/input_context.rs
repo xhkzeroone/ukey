@@ -1,4 +1,5 @@
-//! Một input context fcitx 4 (`org.fcitx.Fcitx.InputContext`): nhận phím, trả preedit và commit.
+//! Một input context fcitx 4 (`org.fcitx.Fcitx.InputContext`): nhận phím, trả chữ (BackSpace giả
+//! bằng `ForwardKey`, commit; preedit chỉ ở ô terminal).
 
 use std::sync::Arc;
 
@@ -13,8 +14,11 @@ use crate::state::{Notify, Shared};
 /// Định dạng đoạn preedit của fcitx 4: 0 là gạch chân (`MSG_NOUNDERLINE` mới là bỏ gạch chân),
 /// ngược với fcitx5.
 const FORMAT_UNDERLINE: i32 = 0;
-/// `type` của `ProcessKeyEvent`: 0 nhấn, 1 thả.
+/// `type` của `ProcessKeyEvent` và `ForwardKey`: 0 nhấn, 1 thả.
+const KEY_PRESS: i32 = 0;
 const KEY_RELEASE: i32 = 1;
+/// Keysym X11 của phím BackSpace.
+const KEYSYM_BACKSPACE: u32 = 0xff08;
 
 pub(super) struct InputContext {
     pub(super) session: Session,
@@ -25,7 +29,8 @@ pub(super) struct InputContext {
 }
 
 impl InputContext {
-    /// Báo cho client theo đúng thứ tự; tín hiệu đi trước câu trả lời của phương thức.
+    /// Báo cho client theo đúng thứ tự; tín hiệu đi trước câu trả lời của phương thức. Lúc chờ,
+    /// phương thức chưa trả lời và phím sau của ô này xếp hàng sau đó.
     async fn apply(&self, emitter: &SignalEmitter<'_>, actions: Vec<Action>) -> zbus::Result<()> {
         for action in actions {
             match action {
@@ -39,6 +44,16 @@ impl InputContext {
                     Self::update_formatted_preedit(emitter, segments, cursor).await?;
                 }
                 Action::Commit(text) => Self::commit_string(emitter, &text).await?,
+                Action::Backspace(count) => {
+                    for _ in 0..count {
+                        for kind in [KEY_PRESS, KEY_RELEASE] {
+                            Self::forward_key(emitter, KEYSYM_BACKSPACE, 0, kind).await?;
+                        }
+                    }
+                }
+                Action::Wait(wait) => {
+                    async_io::Timer::after(wait).await;
+                }
                 Action::Toggle => bus::toggle(&self.shared, &self.notify),
             }
         }
@@ -98,9 +113,13 @@ impl InputContext {
         self.session.set_capability(caps.into());
     }
 
-    fn set_surrounding_text(&self, _text: String, _cursor: u32, _anchor: u32) {}
+    fn set_surrounding_text(&mut self, text: String, cursor: u32, anchor: u32) {
+        self.session.set_surrounding(text, cursor, anchor);
+    }
 
-    fn set_surrounding_text_position(&self, _cursor: u32, _anchor: u32) {}
+    fn set_surrounding_text_position(&mut self, cursor: u32, anchor: u32) {
+        self.session.set_surrounding_position(cursor, anchor);
+    }
 
     #[zbus(name = "DestroyIC")]
     async fn destroy_ic(
@@ -143,6 +162,14 @@ impl InputContext {
 
     #[zbus(signal)]
     async fn commit_string(emitter: &SignalEmitter<'_>, text: &str) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn forward_key(
+        emitter: &SignalEmitter<'_>,
+        keyval: u32,
+        state: u32,
+        kind: i32,
+    ) -> zbus::Result<()>;
 
     #[zbus(signal)]
     async fn update_formatted_preedit(

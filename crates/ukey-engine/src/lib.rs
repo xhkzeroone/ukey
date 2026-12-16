@@ -1,5 +1,9 @@
 //! Bộ xử lý gõ tiếng Việt thuần Rust, không phụ thuộc bàn phím hay giao thức hiển thị.
 //!
+//! Lõi là bản port sang Rust của [bamboo-core](https://github.com/BambooEngine/bamboo-core)
+//! (MIT, Copyright (C) 2018 Luong Thanh Lam, xem `LICENSE-BAMBOO`), cộng các xử lý ArecaIME thêm
+//! quanh nó: khôi phục từ ngay lúc gõ, xóa lùi gõ lại được tiếng Việt.
+//!
 //! ```
 //! use ukey_engine::{Engine, Options};
 //!
@@ -12,9 +16,11 @@
 //! ```
 #![forbid(unsafe_code)]
 
+mod bamboo;
+mod chars;
 mod engine;
-mod letter;
-mod syllable;
+mod rules;
+mod spelling;
 
 pub use engine::Engine;
 
@@ -39,8 +45,9 @@ pub enum ToneStyle {
 pub struct Options {
     pub method: InputMethod,
     pub tone_style: ToneStyle,
-    /// Khi kết thúc một từ không đúng chính tả tiếng Việt, trả lại đúng các phím đã gõ
-    /// (gõ `windows` không thành `ưindows`).
+    /// Chữ có dấu tiếng Việt mà sai chính tả được trả lại đúng các phím đã gõ (gõ `windows` không
+    /// thành `ưindows`): ngay lúc gõ khi chữ không còn có thể là tiếng Việt, còn lại thì khi hết từ.
+    /// Chữ không có dấu thì giữ nguyên, nên `tesst` ra `test` như Unikey và Areca.
     pub auto_restore: bool,
 }
 

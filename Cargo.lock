@@ -1059,6 +1059,7 @@ dependencies = [
 name = "ukey"
 version = "0.1.0"
 dependencies = [
+ "async-io",
  "env_logger",
  "ksni",
  "log",

@@ -9,8 +9,9 @@
 //! Các file:
 //! - `mod.rs`: trạng thái chung, vòng poll, sự kiện chung của hai giao thức (activate, surrounding…).
 //! - [`keys`]: dịch phím qua xkb, quyết định nuốt phím hay chuyển cho app.
-//! - [`direct`]: gõ trực tiếp — xác nhận chữ trước khi xóa, marker, phím BackSpace.
-//! - [`verify`]: phần thuần của việc xác nhận `surrounding_text`.
+//! - [`direct`]: gõ trực tiếp — phím BackSpace, chờ trước khi chèn nếu app chưa theo kịp, marker
+//!   ở ô URL.
+//! - [`verify`]: đối chiếu `surrounding_text` với chữ đã gửi.
 
 mod direct;
 mod keys;
@@ -32,9 +33,9 @@ use wayland_client::protocol::wl_registry::WlRegistry;
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum};
 use xkbcommon::xkb;
 
-use self::direct::AfterMarker;
-use self::verify::{Pending, Surrounding};
-use crate::config::{Config, Output};
+use self::direct::Deferred;
+use self::verify::Surrounding;
+use crate::config::Config;
 use crate::core::hotkey::Hotkey;
 use crate::core::macros;
 use crate::state::Shared;
@@ -98,8 +99,6 @@ trait Protocol {
     fn preedit(&self, text: &str);
     /// Chốt `text` vào ô (thay chỗ preedit nếu có).
     fn commit(&self, text: &str);
-    /// Xóa `delete` byte ngay trước con trỏ bằng `delete_surrounding_text` rồi chốt `insert`.
-    fn delete_and_commit(&self, delete: usize, insert: &str);
     /// Chuyển một phím (mã evdev) cho app như phím thật.
     fn key(&self, serial: u32, time: u32, key: u32, state: u32);
     /// Chuyển trạng thái modifiers (depressed, latched, locked, group) cho app.
@@ -113,7 +112,7 @@ enum Purpose {
     /// Mật khẩu, số, điện thoại, email…: chuyển thẳng phím, không gõ tiếng Việt.
     NoVietnamese,
     /// URL: vẫn gõ tiếng Việt (thanh địa chỉ cũng là ô tìm kiếm), nhưng gợi ý tự hoàn thành có thể
-    /// không hiện trong `surrounding_text`, nên luôn gõ marker trước khi xóa (học từ ArecaIME).
+    /// không hiện trong `surrounding_text`, nên lần nào xóa cũng gõ marker trước (học từ ArecaIME).
     Url,
     /// Terminal tự báo mình là terminal: dùng preedit.
     Terminal,
@@ -155,22 +154,22 @@ struct App<P> {
     hotkey: Hotkey,
 
     purpose: Purpose,
-    /// `surrounding_text` gần nhất; `None` nếu ô này chưa gửi lần nào (khi đó dùng preedit).
+    /// `surrounding_text` gần nhất; `None` nếu ô này chưa gửi lần nào.
     surrounding: Option<Surrounding>,
-    /// Số lần đã nhận `surrounding_text`, để biết app đã trả lời lần gửi chữ nào.
+    /// Số lần đã nhận `surrounding_text`, để biết app đã báo lại sau lần gửi chữ nào.
     surrounding_seq: u64,
-    /// App không áp dụng đúng chữ đã gửi: các từ sau trong ô này dùng preedit.
-    unreliable: bool,
+    /// `surrounding_seq` lúc gửi chữ hoặc phím gần nhất.
+    sent_seq: u64,
+    /// Đã ghi log (mức info) rằng ô này phải chờ trước khi chèn chữ.
+    lag_logged: bool,
     /// Serial và thời điểm của phím thật gần nhất, dùng cho phím BackSpace ukey tự gửi.
     key_serial: u32,
     key_time: u32,
     /// Modifiers gần nhất đã chuyển cho app: depressed, latched, locked, group.
     mods: [u32; 4],
-    /// Đã gõ marker đè lên gợi ý tự hoàn thành: app xác nhận thì đổi chữ thành cái này.
-    after_marker: Option<AfterMarker>,
-    /// Đang chờ app xác nhận lần gửi chữ gần nhất (chế độ Direct).
-    pending: Option<Pending>,
-    /// Phím đã nhận nhưng chưa xử lý (đang chờ xác nhận).
+    /// Chữ mới chờ chèn sau các phím BackSpace vừa gửi (xem [`direct`]).
+    deferred: Option<Deferred>,
+    /// Phím đã nhận nhưng chưa xử lý (đang chờ chèn chữ).
     inputs: VecDeque<Input>,
     mode: Mode,
     /// Chế độ Direct: phần chữ của từ hiện tại đang nằm trong ứng dụng.
@@ -249,12 +248,12 @@ impl<P: Protocol> App<P> {
             purpose: Purpose::Text,
             surrounding: None,
             surrounding_seq: 0,
-            unreliable: false,
+            sent_seq: 0,
+            lag_logged: false,
             key_serial: 0,
             key_time: 0,
             mods: [0; 4],
-            after_marker: None,
-            pending: None,
+            deferred: None,
             inputs: VecDeque::new(),
             mode: Mode::Preedit,
             shown: String::new(),
@@ -264,14 +263,14 @@ impl<P: Protocol> App<P> {
         }
     }
 
-    /// Vòng chính: xử lý hết phím đang chờ (trừ khi phải chờ app xác nhận), rồi poll socket Wayland.
-    /// Khi có phím đang chờ xác nhận thì poll có hạn giờ, để hết hạn còn quyết định được.
+    /// Vòng chính: chèn chữ đã hẹn nếu tới giờ, xử lý hết phím đang chờ, rồi poll socket Wayland.
+    /// Khi đang hẹn chèn chữ thì poll có hạn giờ, để tới giờ còn chèn.
     fn serve(&mut self, queue: &mut EventQueue<Self>) -> Result<(), Error> {
         loop {
             if self.proto.closed() {
                 return Err("compositor đã giao bàn phím cho input method khác".into());
             }
-            self.settle_marker();
+            self.ready();
             self.drain_inputs();
             let timeout = self.poll_timeout();
             pump(queue, self, timeout)?;
@@ -288,12 +287,12 @@ impl<P: Protocol> App<P> {
         self.inputs.clear();
         self.purpose = Purpose::Text;
         self.surrounding = None;
-        self.unreliable = false;
+        self.lag_logged = false;
     }
 
     fn on_deactivate(&mut self) {
         log::debug!("deactivate");
-        self.abandon_word();
+        self.on_reset();
         self.swallowed.clear();
         self.inputs.clear();
     }
@@ -339,19 +338,13 @@ impl<P: Protocol> App<P> {
         self.hotkey.kind = self.config.toggle_key;
     }
 
+    /// Mọi ô gõ trực tiếp, chỉ terminal dùng preedit.
     fn choose_mode(&self) -> Mode {
-        if self.config.output == Output::Preedit
-            || self.surrounding.is_none()
-            || self.unreliable
-            || self.purpose == Purpose::Terminal
-        {
-            return Mode::Preedit;
+        if self.purpose == Purpose::Terminal {
+            Mode::Preedit
+        } else {
+            Mode::Direct
         }
-        let window = self.shared.active_window();
-        if self.config.window_tracking && self.config.wants_preedit(&window) {
-            return Mode::Preedit;
-        }
-        Mode::Direct
     }
 
     /// Đưa trạng thái hiện tại của bộ gõ lên màn hình.
@@ -392,14 +385,10 @@ impl<P: Protocol> App<P> {
         }
     }
 
-    /// Hạn chờ cho poll: chỉ có hạn khi đang có phím phải chờ xác nhận.
+    /// Hạn chờ cho poll: chỉ có hạn khi đang hẹn chèn chữ.
     fn poll_timeout(&self) -> Option<Duration> {
-        match self.pending {
-            Some(p) if !self.inputs.is_empty() || self.after_marker.is_some() => {
-                Some(p.deadline.saturating_duration_since(Instant::now()))
-            }
-            _ => None,
-        }
+        self.deferred_at()
+            .map(|at| at.saturating_duration_since(Instant::now()))
     }
 
     /// Kết thúc từ đang gõ. `trigger` là ký tự của phím vừa kết thúc từ (dấu cách, dấu câu…):
@@ -427,19 +416,15 @@ impl<P: Protocol> App<P> {
             }
             Mode::Direct => self.replace_shown(text),
         }
-        match &mut self.after_marker {
-            // Đang chờ marker: kết thúc từ sau khi đổi chữ xong.
-            Some(after) => after.finish = true,
-            None => self.shown.clear(),
-        }
+        // Chữ đang hẹn chèn (nếu có) vẫn được chèn: nó không phụ thuộc `shown`.
+        self.shown.clear();
     }
 
     /// Bỏ từ đang gõ mà không gửi gì (ứng dụng đã reset hoặc mất focus).
     fn abandon_word(&mut self) {
         self.engine.reset();
         self.shown.clear();
-        self.pending = None;
-        self.after_marker = None;
+        self.deferred = None;
     }
 
     fn toggle(&mut self) {

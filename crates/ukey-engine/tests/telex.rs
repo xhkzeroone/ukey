@@ -17,7 +17,7 @@ fn common_words() {
         ("giuwax", "giữa"),
         ("gif", "gì"),
         ("khuyeenf", "khuyền"),
-        ("thuowr", "thưở"),
+        ("thuowr", "thuở"),
         ("chuwx", "chữ"),
         ("chwx", "chữ"),
         ("trawm nawm", "trăm năm"),
@@ -46,17 +46,55 @@ fn undo_and_literal() {
     assert_eq!(telex("ddd"), "dd");
     assert_eq!(telex("asz"), "a");
     assert_eq!(telex("buss"), "bus");
+    // Sau phím hủy chữ không còn dấu: gõ tiếp vẫn là chữ thường, không khôi phục.
+    assert_eq!(telex("tesst"), "test");
+    assert_eq!(telex("bussy"), "busy");
+    assert_eq!(telex("office"), "ofice");
 }
 
 #[test]
 fn english_words_are_restored() {
-    for word in [
-        "windows", "class", "street", "office", "coffee", "focus", "email", "awesome",
-    ] {
+    for word in ["windows", "class", "street", "focus", "email", "awesome"] {
         assert_eq!(telex(word), word);
     }
     // Từ tiếng Anh trùng một âm tiết tiếng Việt hợp lệ thì không thể đoán: `Rust` → `Rút`.
     assert_eq!(telex("Rust"), "Rút");
+}
+
+/// Chữ hiện ra sau từng phím.
+fn steps(options: Options, keys: &str) -> Vec<String> {
+    let mut e = Engine::new(options);
+    keys.chars()
+        .map(|c| {
+            e.process(c);
+            e.preedit()
+        })
+        .collect()
+}
+
+#[test]
+fn restores_while_typing() {
+    let telex = |keys| steps(Options::default(), keys);
+    assert_eq!(telex("windows")[..3], ["ư", "ưi", "win"]);
+    assert_eq!(telex("awbc"), ["a", "ă", "awb", "awbc"]);
+    // Chữ không có dấu thì để nguyên.
+    assert_eq!(telex("tesst"), ["t", "te", "té", "tes", "test"]);
+    assert_eq!(telex("buss"), ["b", "bu", "bú", "bus"]);
+    // Tiếng Việt gõ dở không bị khôi phục.
+    assert_eq!(
+        telex("dduwowcj"),
+        ["d", "đ", "đu", "đư", "đưo", "đươ", "đươc", "được"]
+    );
+}
+
+#[test]
+fn no_restore_when_disabled() {
+    let opts = Options {
+        auto_restore: false,
+        ..Options::default()
+    };
+    assert_eq!(steps(opts, "awbc"), ["a", "ă", "ăb", "ăbc"]);
+    assert_eq!(transform(opts, "office"), "ofice");
 }
 
 #[test]
@@ -89,12 +127,26 @@ fn backspace_removes_last_letter() {
     }
     assert_eq!(e.preedit(), "việt");
     assert!(e.backspace());
-    assert_eq!(e.preedit(), "việ");
+    // Như Areca (đặt dấu kiểu mới): `iê` không có phụ âm cuối thì dấu về chữ đầu.
+    assert_eq!(e.preedit(), "vịê");
     assert!(e.backspace());
     assert!(e.backspace());
     assert!(e.backspace());
     assert_eq!(e.preedit(), "");
     assert!(!e.backspace());
+}
+
+#[test]
+fn backspace_after_restore_retypes_vietnamese() {
+    let mut e = Engine::new(Options::default());
+    for c in "awbc".chars() {
+        e.process(c);
+    }
+    assert_eq!(e.preedit(), "awbc");
+    assert!(e.backspace());
+    assert_eq!(e.preedit(), "awb");
+    assert!(e.backspace());
+    assert_eq!(e.preedit(), "ă");
 }
 
 /// Bộ 1000 từ của Unikey-Wayland. File gốc có 3 token sai so với kết quả mong đợi

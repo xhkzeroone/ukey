@@ -1,22 +1,21 @@
 # ~/.config/ukey/config.toml — ukey tự tạo file này ở lần chạy đầu.
 # Phần lớn tùy chọn sửa được từ menu chuột phải của icon V/E.
 
-input-method = "telex"        # "telex" | "vni"
+input-method = "telex"        # "telex" (Telex 2 như Areca: [ ] ra ơ ư) | "vni"
 tone-style = "modern"         # "modern" (hoà, thuý) | "classic" (hòa, thúy)
-auto-restore = true           # gõ "windows" ra "windows", không ra "ưindows"
+auto-restore = true           # "windows" ra "windows", không ra "ưindows"; khôi phục ngay lúc gõ
 toggle-key = "ctrl-shift"     # "ctrl-shift" | "alt-z"
 start-in-vietnamese = true
 
-# "direct": chốt chữ ngay, không gạch chân; sửa chữ bằng cách xóa phần đuôi rồi gõ lại.
-# "preedit": giữ từ đang gõ trong vùng gạch chân tới khi hết từ.
-output = "direct"
+# Mọi ô gõ trực tiếp (sửa chữ bằng phím BackSpace), chỉ ô terminal dùng preedit.
 
-# Cách xóa khi gõ trực tiếp:
-# "backspace": gửi phím BackSpace như tự bấm, app nào cũng hiểu (kể cả terminal trong VSCode, Konsole).
-# "surrounding": lệnh delete_surrounding_text; một số app bỏ qua lệnh này.
-delete-method = "backspace"
+# Ô mà app chưa báo lại đúng chữ đã gửi (surrounding_text): chờ bao nhiêu mili giây sau phím
+# BackSpace cuối rồi mới chèn chữ mới. Nhiều app (LibreOffice…) áp chữ ngay khi nhận nhưng xếp hàng
+# phím: gửi liền thì BackSpace xóa luôn chữ mới (ra chữ không dấu). Máy chậm mà vẫn bị thì tăng lên
+# 20–30. 0 là không chờ. App đã báo lại đúng thì chèn liền, không chờ.
+backspace-wait-ms = 10
 
-# Nạp KWin script để biết app đang focus; cần cho preedit-apps.
+# Nạp KWin script để biết app đang focus (log ghi tên app).
 window-tracking = true
 
 # Giả làm fcitx5 trên D-Bus để app X11 (OnlyOffice…) và app dùng module fcitx5 gõ được.
@@ -33,11 +32,6 @@ ibus-frontend = true
 # Làm server XIM tên "fcitx" (khớp XMODIFIERS=@im=fcitx) cho app X11 chỉ biết XIM:
 # Java/JetBrains, Wine, xterm, Tk… Đọc lúc khởi động.
 xim-frontend = true
-
-# App luôn dùng preedit: so khớp không phân biệt hoa thường với
-# resourceClass hoặc tiêu đề cửa sổ (nên "google docs" bắt được tab trình duyệt).
-# Mặc định để trống. Ví dụ: ["libreoffice", "google tài liệu"]
-preedit-apps = []
 
 macro-enabled = true
 
