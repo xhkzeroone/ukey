@@ -64,6 +64,16 @@ impl Protocol for V1 {
         }
     }
 
+    fn delete_and_commit(&self, delete: usize, insert: &str) {
+        if let Some(ctx) = &self.context {
+            if delete > 0 {
+                ctx.delete_surrounding_text(-(delete as i32), delete as u32);
+            }
+            // Lệnh xóa chỉ có hiệu lực cùng với commit_string kế tiếp, nên luôn gửi kể cả chuỗi rỗng.
+            ctx.commit_string(self.serial, insert.to_owned());
+        }
+    }
+
     fn key(&self, serial: u32, time: u32, key: u32, state: u32) {
         if let Some(ctx) = &self.context {
             ctx.key(serial, time, key, state);

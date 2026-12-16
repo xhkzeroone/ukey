@@ -12,12 +12,33 @@
 //! Ô URL: gợi ý tự hoàn thành (phần được chọn sau con trỏ) sẽ nuốt phím BackSpace đầu tiên, nên lần
 //! nào phải xóa cũng gõ một marker đè lên trước, rồi xóa marker cùng phần đuôi cũ (học từ ArecaIME).
 //! Các ô khác không dùng marker.
+//!
+//! App trong `surrounding-delete-apps` (Firefox…) dùng [`Mode::Surrounding`]: phần đuôi cũ được xóa
+//! bằng `delete_surrounding_text` cùng lần commit với chữ mới, không BackSpace, không marker. Lệnh
+//! xóa tính theo vị trí con trỏ trong app, nên chỉ gửi khi app đã báo lại `surrounding_text` có đúng
+//! chữ đã gửi ngay trước con trỏ (hoặc trước gợi ý tự hoàn thành). Chưa khớp thì chờ, phím mới xếp
+//! hàng; quá [`SURROUNDING_WAIT`] vẫn chưa khớp, hoặc ô không gửi `surrounding_text`, thì lần đó xóa
+//! bằng phím BackSpace như các app khác.
 
 use std::time::{Duration, Instant};
 
 use super::verify::Fit;
-use super::{App, KEY_BACKSPACE, KEY_PRESSED, KEY_RELEASED, Protocol, Purpose, app_class};
-use crate::core::edit::{MARKER, plan};
+use super::{App, KEY_BACKSPACE, KEY_PRESSED, KEY_RELEASED, Mode, Protocol, Purpose, app_class};
+use crate::core::edit::{MARKER, diff, plan};
+
+/// Chế độ Surrounding: chờ app báo lại `surrounding_text` khớp tối đa bấy lâu trước khi xóa.
+const SURROUNDING_WAIT: Duration = Duration::from_millis(150);
+
+/// Chế độ Surrounding: chữ mới đang chờ app theo kịp rồi mới xóa phần đuôi cũ và chèn.
+#[derive(Debug)]
+pub(super) struct Awaiting {
+    /// Chữ đang nằm trong ô (`shown` lúc bắt đầu chờ) và chữ cần đổi thành.
+    old: String,
+    new: String,
+    until: Instant,
+    /// Từ đã kết thúc trong lúc chờ: đổi xong thì bắt đầu từ mới.
+    pub(super) finished: bool,
+}
 
 /// Chữ còn phải chèn sau các phím BackSpace vừa gửi, và lúc được chèn.
 #[derive(Debug)]
@@ -32,6 +53,76 @@ impl<P: Protocol> App<P> {
         if !self.proto.active() {
             return;
         }
+        if self.mode == Mode::Surrounding {
+            self.replace_by_surrounding(new);
+            return;
+        }
+        self.replace_by_backspace(new);
+    }
+
+    /// Chế độ Surrounding: xóa bằng `delete_surrounding_text` nếu app đã theo kịp, không thì chờ
+    /// (xem đầu file). Chỉ chèn thêm thì không cần chờ.
+    fn replace_by_surrounding(&mut self, new: String) {
+        let (delete, _) = diff(&self.shown, &new);
+        if delete > 0 && !self.caught_up() {
+            if self.surrounding.is_none() {
+                log::debug!("ô không gửi surrounding_text: xóa bằng BackSpace");
+                self.replace_by_backspace(new);
+            } else {
+                log::debug!("chờ app báo lại surrounding_text trước khi xóa");
+                let until = match self.awaiting.take() {
+                    Some(a) => a.until,
+                    None => Instant::now() + SURROUNDING_WAIT,
+                };
+                self.awaiting = Some(Awaiting {
+                    old: self.shown.clone(),
+                    new,
+                    until,
+                    finished: false,
+                });
+            }
+            return;
+        }
+        let (delete, insert) = diff(&self.shown, &new);
+        if delete > 0 || !insert.is_empty() {
+            self.proto.delete_and_commit(delete, insert);
+            self.sent();
+        }
+        self.shown = new;
+    }
+
+    /// Chữ đang chờ ở chế độ Surrounding: app đã theo kịp thì xóa và chèn, quá hạn thì xóa bằng
+    /// BackSpace (`force`: không chờ nữa). Trả về `false` nếu còn phải chờ.
+    fn flush_awaiting(&mut self, force: bool) -> bool {
+        let Some(awaiting) = self.awaiting.take() else {
+            return true;
+        };
+        // `finish_word` có thể đã xóa `shown` trong lúc chờ.
+        self.shown.clone_from(&awaiting.old);
+        if self.caught_up() {
+            self.replace_by_surrounding(awaiting.new);
+        } else if force || Instant::now() >= awaiting.until {
+            let reason = self.lag_reason();
+            log::info!(
+                "app chưa báo lại đúng chữ sau {SURROUNDING_WAIT:?} ({reason}): xóa bằng BackSpace"
+            );
+            self.replace_by_backspace(awaiting.new);
+        } else {
+            if awaiting.finished {
+                self.shown.clear();
+            }
+            self.awaiting = Some(awaiting);
+            return false;
+        }
+        if awaiting.finished {
+            self.shown.clear();
+        }
+        // Xóa bằng BackSpace có thể phải hẹn chèn chữ.
+        self.deferred.is_none()
+    }
+
+    /// Xóa phần đuôi khác bằng phím BackSpace rồi chèn phần mới.
+    fn replace_by_backspace(&mut self, new: String) {
         let edit = plan(&self.shown, &new, self.purpose == Purpose::Url);
         if edit.backspaces == 0 {
             if !edit.insert.is_empty() {
@@ -145,21 +236,24 @@ impl<P: Protocol> App<P> {
     /// Có được xử lý phím tiếp theo chưa: chỉ phải đợi khi chữ mới chưa tới giờ chèn. Tới giờ thì
     /// chèn luôn, kể cả khi không còn phím nào chờ.
     pub(super) fn ready(&mut self) -> bool {
-        self.flush_deferred(false)
+        self.flush_awaiting(false) && self.flush_deferred(false)
     }
 
     /// Chữ mới đang chờ chèn: phím vừa kết thúc từ (dấu cách…) phải đợi, để không chen vào trước.
     pub(super) fn busy(&self) -> bool {
-        self.deferred.is_some()
+        self.deferred.is_some() || self.awaiting.is_some()
     }
 
     /// Lúc hẹn chèn chữ, để vòng poll thức dậy đúng giờ.
     pub(super) fn deferred_at(&self) -> Option<Instant> {
-        self.deferred.as_ref().map(|d| d.at)
+        let deferred = self.deferred.as_ref().map(|d| d.at);
+        let awaiting = self.awaiting.as_ref().map(|a| a.until);
+        deferred.into_iter().chain(awaiting).min()
     }
 
     /// App tự reset (bấm chuột, đổi nội dung…) hoặc ô mất focus: chữ đang hẹn là phần còn lại của
-    /// lần sửa trước (BackSpace đã gửi rồi) nên chèn nốt, rồi bỏ từ đang gõ.
+    /// lần sửa trước (BackSpace đã gửi rồi) nên chèn nốt, rồi bỏ từ đang gõ. Chữ đang chờ xóa bằng
+    /// `delete_surrounding_text` thì bỏ: con trỏ có thể đã đi chỗ khác, xóa là xóa nhầm.
     pub(super) fn on_reset(&mut self) {
         self.flush_deferred(true);
         self.abandon_word();
@@ -194,6 +288,12 @@ mod tests {
         }
         fn commit(&self, text: &str) {
             self.0.borrow_mut().push(format!("commit {text}"));
+        }
+        fn delete_and_commit(&self, delete: usize, insert: &str) {
+            // Kể cả delete 0: chỉ chèn thêm.
+            self.0
+                .borrow_mut()
+                .push(format!("delete {delete} commit {insert}"));
         }
         fn key(&self, _serial: u32, _time: u32, key: u32, state: u32) {
             if state != KEY_PRESSED {
@@ -243,6 +343,125 @@ mod tests {
         assert_eq!(app.choose_mode(), Mode::Direct);
         app.on_purpose(Purpose::Terminal);
         assert_eq!(app.choose_mode(), Mode::Preedit);
+    }
+
+    #[test]
+    fn per_app_modes() {
+        let app = field("", Purpose::Text);
+        app.shared
+            .set_active_window("libreoffice-writer\nBáo cáo.odt".into());
+        assert_eq!(app.choose_mode(), Mode::Preedit);
+        app.shared.set_active_window("firefox\nTrang chủ".into());
+        assert_eq!(app.choose_mode(), Mode::Surrounding);
+        app.shared.set_active_window("org.kde.kate\nmain.rs".into());
+        assert_eq!(app.choose_mode(), Mode::Direct);
+    }
+
+    #[test]
+    fn surrounding_mode_deletes_bytes_in_one_commit_once_caught_up() {
+        let mut app = field("tiêng", Purpose::Url);
+        app.mode = Mode::Surrounding;
+        report(&mut app, "xin tiêng");
+        app.replace_shown("tiếng".into());
+        // "êng" là 4 byte: không BackSpace, không marker, không chờ.
+        assert_eq!(app.proto.take(), ["delete 4 commit ếng"]);
+        assert!(!app.busy());
+        report(&mut app, "xin tiếng");
+        app.replace_shown("tiến".into());
+        assert_eq!(app.proto.take(), ["delete 1 commit "]);
+    }
+
+    #[test]
+    fn surrounding_mode_waits_for_app_before_deleting() {
+        let mut app = field("vi", Purpose::Text);
+        app.mode = Mode::Surrounding;
+        report(&mut app, "vi");
+        app.replace_shown("vie".into());
+        assert_eq!(
+            app.proto.take(),
+            ["delete 0 commit e"],
+            "chỉ chèn thêm: gửi liền"
+        );
+        app.replace_shown("viê".into());
+        assert!(
+            app.proto.take().is_empty(),
+            "app chưa báo lại chữ e: chưa xóa"
+        );
+        assert!(app.busy());
+        assert!(!app.ready());
+        report(&mut app, "vi");
+        assert!(!app.ready(), "báo lại nhưng chưa có chữ e");
+        assert!(app.proto.take().is_empty());
+        report(&mut app, "vie");
+        assert!(app.ready());
+        assert_eq!(app.proto.take(), ["delete 1 commit ê"]);
+        assert_eq!(app.shown, "viê");
+    }
+
+    #[test]
+    fn surrounding_mode_falls_back_to_backspace() {
+        let mut app = field("vie", Purpose::Text);
+        app.mode = Mode::Surrounding;
+        app.replace_shown("viê".into());
+        assert_eq!(
+            app.proto.take(),
+            ["BS"],
+            "ô không gửi surrounding_text: BackSpace"
+        );
+        due(&mut app);
+        assert!(app.ready());
+        app.proto.take();
+
+        report(&mut app, "xyz");
+        app.replace_shown("viế".into());
+        assert!(app.proto.take().is_empty());
+        app.awaiting.as_mut().unwrap().until = Instant::now();
+        assert!(!app.ready(), "quá hạn: BackSpace rồi hẹn chèn");
+        assert_eq!(app.proto.take(), ["BS"]);
+        due(&mut app);
+        assert!(app.ready());
+        assert_eq!(app.proto.take(), ["commit ế"]);
+    }
+
+    #[test]
+    fn surrounding_mode_word_end_waits_too() {
+        let mut app = field("", Purpose::Text);
+        app.mode = Mode::Surrounding;
+        for c in "vie".chars() {
+            app.engine.process(c);
+            app.refresh();
+            let shown = app.shown.clone();
+            report(&mut app, &shown);
+        }
+        report(&mut app, "vi");
+        app.engine.process('e');
+        app.refresh();
+        assert_eq!(
+            app.proto.take(),
+            [
+                "delete 0 commit v",
+                "delete 0 commit i",
+                "delete 0 commit e"
+            ]
+        );
+        let space = 57;
+        app.finish_then_pass(None, 0, 0, space, KEY_PRESSED);
+        assert!(app.proto.take().is_empty(), "dấu cách chưa được gửi");
+        report(&mut app, "vie");
+        assert!(app.ready());
+        assert_eq!(app.proto.take(), ["delete 1 commit ê"]);
+        assert_eq!(app.shown, "", "đổi xong mới bắt đầu từ mới");
+    }
+
+    #[test]
+    fn reset_drops_text_awaiting_surrounding() {
+        let mut app = field("vie", Purpose::Text);
+        app.mode = Mode::Surrounding;
+        report(&mut app, "x");
+        app.replace_shown("viê".into());
+        app.on_reset();
+        assert!(app.proto.take().is_empty());
+        assert!(!app.busy());
     }
 
     #[test]

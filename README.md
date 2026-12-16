@@ -100,7 +100,12 @@ Trên KDE mọi thứ đi qua `zwp_input_method_context_v1`; KWin chuyển tiế
 Không có `sleep`: chỗ nào phải chờ thì vòng lặp chính `poll` socket Wayland có hạn giờ, phím mới nằm
 trong hàng đợi, không mất phím.
 
-Chỉ có hai cách, ở mọi đường (Wayland, fcitx5, fcitx 4, IBus, XIM):
+Mặc định ở mọi đường (Wayland, fcitx5, fcitx 4, IBus, XIM) có hai cách dưới đây. Riêng app trong
+`preedit-apps` (mặc định LibreOffice) luôn dùng preedit, và trên Wayland app trong
+`surrounding-delete-apps` (mặc định Firefox) xóa bằng `delete_surrounding_text` cùng lần commit với
+chữ mới (không BackSpace, không marker, kể cả ô URL). Lệnh xóa chỉ gửi khi app đã báo lại
+`surrounding_text` có đúng chữ đã gửi ngay trước con trỏ; chưa khớp thì chờ (phím mới xếp hàng), quá
+150 ms vẫn chưa khớp hoặc ô không gửi `surrounding_text` thì lần đó xóa bằng BackSpace.
 
 - **Gõ trực tiếp**, mọi ô trừ terminal: chữ được chốt ngay. Khi từ đổi (`tiêng` → `tiếng`),
   ukey chỉ thay phần đuôi khác nhau: gửi 3 phím BackSpace xóa `êng` rồi `commit_string` chèn `ếng`.
@@ -121,10 +126,10 @@ Chỉ có hai cách, ở mọi đường (Wayland, fcitx5, fcitx 4, IBus, XIM):
   - Ô tự báo là terminal (`content_type` purpose terminal: foot, terminal GTK4…) dùng preedit.
     Konsole không báo cái này. Nhận diện theo vai trò AT-SPI như ArecaIME cần bật accessibility cho mọi
     app, nên ukey không làm.
-- **Preedit**, chỉ ô terminal: từ đang gõ nằm trong vùng gạch chân, chốt bằng `commit_string` khi
+- **Preedit**, ô terminal và app trong `preedit-apps`: từ đang gõ nằm trong vùng gạch chân, chốt bằng `commit_string` khi
   hết từ.
 
-Để log ghi được tên app (`journalctl --user -f | grep ukey`), ukey nạp một KWin script nhỏ qua D-Bus
+Để biết app đang focus (cho `preedit-apps`, `surrounding-delete-apps` và để log ghi tên app), ukey nạp một KWin script nhỏ qua D-Bus
 (`org.kde.KWin /Scripting`). Script báo `resourceClass` và tiêu đề cửa sổ về D-Bus service
 `io.github.ukey`. Tắt bằng `window-tracking = false` nếu không muốn.
 

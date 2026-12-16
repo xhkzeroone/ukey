@@ -67,7 +67,14 @@ pub struct Config {
     /// chèn chữ mới. Nhiều app (LibreOffice…) áp chữ commit ngay mà xếp hàng phím: gửi liền thì
     /// BackSpace xóa luôn chữ mới.
     pub backspace_wait_ms: u64,
-    /// Nạp KWin script để biết app nào đang focus (log ghi tên app).
+    /// App dùng preedit thay vì gõ trực tiếp: so khớp không phân biệt hoa thường với một phần
+    /// resourceClass (app id) của cửa sổ đang focus.
+    pub preedit_apps: Vec<String>,
+    /// App gõ trực tiếp nhưng xóa phần đuôi cũ bằng `delete_surrounding_text` của giao thức input
+    /// method thay vì phím BackSpace (chỉ đường Wayland). So khớp như `preedit-apps`.
+    pub surrounding_delete_apps: Vec<String>,
+    /// Nạp KWin script để biết app nào đang focus (cần cho `preedit-apps`,
+    /// `surrounding-delete-apps`, và để log ghi tên app).
     pub window_tracking: bool,
     /// Nhận tên D-Bus của fcitx5 để phục vụ app X11 (OnlyOffice…) và app dùng module fcitx5.
     /// Tắt nếu muốn để fcitx5 thật làm việc đó. Đọc lúc khởi động.
@@ -98,6 +105,8 @@ impl Default for Config {
             toggle_key: ToggleKey::CtrlShift,
             start_in_vietnamese: true,
             backspace_wait_ms: 10,
+            preedit_apps: vec!["libreoffice".into(), "soffice".into()],
+            surrounding_delete_apps: vec!["firefox".into()],
             window_tracking: true,
             fcitx_frontend: true,
             fcitx4_frontend: true,
@@ -123,6 +132,16 @@ impl Config {
             },
             auto_restore: self.auto_restore,
         }
+    }
+
+    /// Cửa sổ `window` ("resourceClass\ntiêu đề") có phải app dùng preedit không.
+    pub fn wants_preedit(&self, window: &str) -> bool {
+        app_matches(&self.preedit_apps, window)
+    }
+
+    /// Cửa sổ `window` có phải app xóa bằng `delete_surrounding_text` không.
+    pub fn wants_surrounding_delete(&self, window: &str) -> bool {
+        app_matches(&self.surrounding_delete_apps, window)
     }
 
     pub fn path() -> Option<PathBuf> {
@@ -247,6 +266,17 @@ impl Config {
     }
 }
 
+/// `apps` có mục nào nằm trong resourceClass của `window` không (không phân biệt hoa thường). Chỉ
+/// xét resourceClass: tiêu đề cửa sổ (tên trang web, tên file) dễ khớp nhầm.
+fn app_matches(apps: &[String], window: &str) -> bool {
+    let class = window.split('\n').next().unwrap_or_default().to_lowercase();
+    !class.is_empty()
+        && apps
+            .iter()
+            .map(|a| a.trim().to_lowercase())
+            .any(|a| !a.is_empty() && class.contains(&a))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,6 +307,18 @@ vn = "Việt Nam"
             config.macros.get("vn").map(String::as_str),
             Some("Việt Nam")
         );
+    }
+
+    #[test]
+    fn per_app_matching_uses_resource_class() {
+        let config = Config::default();
+        assert!(config.wants_preedit("libreoffice-writer\nBáo cáo.odt - LibreOffice Writer"));
+        assert!(config.wants_preedit("soffice\nBáo cáo.odt"));
+        assert!(!config.wants_preedit("firefox\nTải LibreOffice — Mozilla Firefox"));
+        assert!(config.wants_surrounding_delete("firefox\nTrang chủ"));
+        assert!(config.wants_surrounding_delete("org.mozilla.firefox\nTrang chủ"));
+        assert!(!config.wants_surrounding_delete("org.kde.kate\nfirefox.txt"));
+        assert!(!config.wants_preedit(""));
     }
 
     #[test]
@@ -320,6 +362,11 @@ vn = "Việt Nam"
         assert_eq!(
             config.macros.get("vn").map(String::as_str),
             Some("Việt Nam")
+        );
+        assert_eq!(config.preedit_apps, Config::default().preedit_apps);
+        assert_eq!(
+            config.surrounding_delete_apps,
+            Config::default().surrounding_delete_apps
         );
     }
 }

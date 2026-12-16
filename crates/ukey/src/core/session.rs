@@ -9,7 +9,8 @@
 //!   chờ `backspace-wait-ms` sau BackSpace cuối ([`Action::Wait`]): nhiều client áp chữ commit ngay
 //!   nhưng xếp hàng phím, gửi liền thì BackSpace xóa luôn chữ mới.
 //! - Ô URL: lần nào phải xóa cũng gõ marker đè lên gợi ý tự hoàn thành trước.
-//! - Chỉ ô terminal dùng preedit: client tự vẽ chữ đang gõ, ta commit khi hết từ.
+//! - Ô terminal và app trong `preedit-apps` (LibreOffice…) dùng preedit: client tự vẽ chữ đang gõ,
+//!   ta commit khi hết từ.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -86,8 +87,10 @@ pub struct Session {
     caps: u64,
     /// Mã phím đã nuốt lúc nhấn: nuốt luôn lúc thả.
     swallowed: HashSet<u32>,
-    /// Client đang hiện preedit khác rỗng (ô terminal).
+    /// Client đang hiện preedit khác rỗng.
     preedit_visible: bool,
+    /// Cửa sổ đang focus nằm trong `preedit-apps`, xét lúc bắt đầu mỗi từ.
+    app_preedit: bool,
     /// Gõ trực tiếp: phần chữ của từ hiện tại đang nằm trong ô.
     shown: String,
     surrounding: Option<Surrounding>,
@@ -108,6 +111,7 @@ impl Session {
             caps: 0,
             swallowed: HashSet::new(),
             preedit_visible: false,
+            app_preedit: false,
             shown: String::new(),
             surrounding: None,
             surrounding_seq: 0,
@@ -181,6 +185,9 @@ impl Session {
             return true;
         }
         let ch = sym.key_char().filter(|c| !c.is_control());
+        if ch.is_some() && self.engine.is_empty() {
+            self.app_preedit = self.config.wants_preedit(&shared.active_window());
+        }
         if let Some(c) = ch
             && self.engine.process(c)
         {
@@ -209,15 +216,16 @@ impl Session {
     /// fcitx5. Gõ trực tiếp thì chữ đã nằm trong ô.
     pub fn focus_out(&mut self, out: &mut Vec<Action>) {
         self.swallowed.clear();
-        if self.terminal() && self.caps & CAP_CLIENT_UNFOCUS_COMMIT != 0 {
+        if self.preedit() && self.caps & CAP_CLIENT_UNFOCUS_COMMIT != 0 {
             self.finish(None, out);
         } else {
             self.reset(out);
         }
     }
 
-    fn terminal(&self) -> bool {
-        self.caps & CAP_TERMINAL != 0
+    /// Từ đang gõ nằm trong preedit: ô terminal hoặc app trong `preedit-apps`.
+    fn preedit(&self) -> bool {
+        self.caps & CAP_TERMINAL != 0 || self.app_preedit
     }
 
     fn sync_config(&mut self, shared: &Shared, out: &mut Vec<Action>) {
@@ -234,7 +242,7 @@ impl Session {
 
     fn show(&mut self, out: &mut Vec<Action>) {
         let text = self.engine.preedit();
-        if self.terminal() {
+        if self.preedit() {
             self.preedit_visible = !text.is_empty();
             out.push(Action::Preedit(text));
         } else {
@@ -302,7 +310,7 @@ impl Session {
             }
             None => self.engine.commit(),
         };
-        if self.terminal() {
+        if self.preedit() {
             self.clear_preedit(out);
             if !text.is_empty() {
                 out.push(Action::Commit(text));
@@ -483,6 +491,21 @@ mod tests {
         assert_eq!(out, [commit("t")], "chỉ thêm chữ, không xóa");
         let (out, _) = type_text(&shared, &mut s, " ");
         assert!(out.is_empty(), "hết từ vẫn là test");
+    }
+
+    #[test]
+    fn preedit_app_uses_preedit() {
+        let (shared, mut s) = setup();
+        shared.set_active_window("libreoffice-writer\nBáo cáo.odt".into());
+        let (out, _) = type_text(&shared, &mut s, "tieengs");
+        assert_eq!(out.last(), Some(&Action::Preedit("tiếng".into())));
+        assert!(commits(&out).is_empty());
+        let (out, _) = type_text(&shared, &mut s, " ");
+        assert_eq!(out, vec![Action::Preedit(String::new()), commit("tiếng")]);
+
+        shared.set_active_window("org.kde.kate\nmain.rs".into());
+        let (out, _) = type_text(&shared, &mut s, "vie");
+        assert!(!out.iter().any(|a| matches!(a, Action::Preedit(_))));
     }
 
     #[test]

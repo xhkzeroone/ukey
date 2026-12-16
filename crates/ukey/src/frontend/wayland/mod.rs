@@ -33,7 +33,7 @@ use wayland_client::protocol::wl_registry::WlRegistry;
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum};
 use xkbcommon::xkb;
 
-use self::direct::Deferred;
+use self::direct::{Awaiting, Deferred};
 use self::verify::Surrounding;
 use crate::config::Config;
 use crate::core::hotkey::Hotkey;
@@ -99,6 +99,8 @@ trait Protocol {
     fn preedit(&self, text: &str);
     /// Chốt `text` vào ô (thay chỗ preedit nếu có).
     fn commit(&self, text: &str);
+    /// Xóa `delete` byte ngay trước con trỏ bằng `delete_surrounding_text` rồi chốt `insert`.
+    fn delete_and_commit(&self, delete: usize, insert: &str);
     /// Chuyển một phím (mã evdev) cho app như phím thật.
     fn key(&self, serial: u32, time: u32, key: u32, state: u32);
     /// Chuyển trạng thái modifiers (depressed, latched, locked, group) cho app.
@@ -123,8 +125,12 @@ enum Purpose {
 enum Mode {
     /// Từ nằm trong vùng preedit (gạch chân), chốt khi hết từ.
     Preedit,
-    /// Chữ được chốt ngay; mỗi lần đổi thì xóa phần đuôi khác rồi chèn phần mới (xem [`direct`]).
+    /// Chữ được chốt ngay; mỗi lần đổi thì xóa phần đuôi khác bằng phím BackSpace rồi chèn phần mới
+    /// (xem [`direct`]).
     Direct,
+    /// Như `Direct` nhưng xóa bằng `delete_surrounding_text` trong cùng lần commit với chữ mới
+    /// (app trong `surrounding-delete-apps`): không cần chờ, không cần marker.
+    Surrounding,
 }
 
 /// Sự kiện bàn phím chờ xử lý. Modifiers cũng xếp hàng để Shift áp đúng vào phím của nó.
@@ -169,6 +175,8 @@ struct App<P> {
     mods: [u32; 4],
     /// Chữ mới chờ chèn sau các phím BackSpace vừa gửi (xem [`direct`]).
     deferred: Option<Deferred>,
+    /// Chế độ Surrounding: chữ mới chờ app báo lại `surrounding_text` khớp rồi mới xóa (xem [`direct`]).
+    awaiting: Option<Awaiting>,
     /// Phím đã nhận nhưng chưa xử lý (đang chờ chèn chữ).
     inputs: VecDeque<Input>,
     mode: Mode,
@@ -254,6 +262,7 @@ impl<P: Protocol> App<P> {
             key_time: 0,
             mods: [0; 4],
             deferred: None,
+            awaiting: None,
             inputs: VecDeque::new(),
             mode: Mode::Preedit,
             shown: String::new(),
@@ -338,10 +347,14 @@ impl<P: Protocol> App<P> {
         self.hotkey.kind = self.config.toggle_key;
     }
 
-    /// Mọi ô gõ trực tiếp, chỉ terminal dùng preedit.
+    /// Terminal và app trong `preedit-apps` dùng preedit; app trong `surrounding-delete-apps` xóa
+    /// bằng `delete_surrounding_text`; còn lại gõ trực tiếp bằng phím BackSpace.
     fn choose_mode(&self) -> Mode {
-        if self.purpose == Purpose::Terminal {
+        let window = self.shared.active_window();
+        if self.purpose == Purpose::Terminal || self.config.wants_preedit(&window) {
             Mode::Preedit
+        } else if self.config.wants_surrounding_delete(&window) {
+            Mode::Surrounding
         } else {
             Mode::Direct
         }
@@ -356,7 +369,7 @@ impl<P: Protocol> App<P> {
                     self.proto.preedit(&text);
                 }
             }
-            Mode::Direct => self.replace_shown(text),
+            Mode::Direct | Mode::Surrounding => self.replace_shown(text),
         }
     }
 
@@ -414,9 +427,13 @@ impl<P: Protocol> App<P> {
                     self.proto.commit(&text);
                 }
             }
-            Mode::Direct => self.replace_shown(text),
+            Mode::Direct | Mode::Surrounding => self.replace_shown(text),
         }
-        // Chữ đang hẹn chèn (nếu có) vẫn được chèn: nó không phụ thuộc `shown`.
+        // Chữ đang hẹn chèn (nếu có) vẫn được chèn: nó không phụ thuộc `shown`. Chữ đang chờ xóa
+        // bằng `delete_surrounding_text` thì tự giữ chữ cũ, đổi xong mới bắt đầu từ mới.
+        if let Some(awaiting) = &mut self.awaiting {
+            awaiting.finished = true;
+        }
         self.shown.clear();
     }
 
@@ -425,6 +442,7 @@ impl<P: Protocol> App<P> {
         self.engine.reset();
         self.shown.clear();
         self.deferred = None;
+        self.awaiting = None;
     }
 
     fn toggle(&mut self) {

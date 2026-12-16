@@ -7,7 +7,16 @@ auto-restore = true           # "windows" ra "windows", không ra "ưindows"; kh
 toggle-key = "ctrl-shift"     # "ctrl-shift" | "alt-z"
 start-in-vietnamese = true
 
-# Mọi ô gõ trực tiếp (sửa chữ bằng phím BackSpace), chỉ ô terminal dùng preedit.
+# Mọi ô gõ trực tiếp (sửa chữ bằng phím BackSpace), trừ ô terminal và các app dưới đây.
+# So khớp không phân biệt hoa thường với một phần resourceClass (app id) của cửa sổ đang focus
+# (xem bằng `ukey --diagnose`). Cần window-tracking = true.
+
+# App dùng preedit (gạch chân, chốt khi hết từ) thay vì gõ trực tiếp.
+preedit-apps = ["libreoffice", "soffice"]
+
+# App xóa phần đuôi cũ bằng delete_surrounding_text (cùng lần commit với chữ mới, sau khi app báo lại đúng chữ;
+# quá 150 ms chưa khớp thì xóa bằng BackSpace). Chỉ đường Wayland.
+surrounding-delete-apps = ["firefox"]
 
 # Ô mà app chưa báo lại đúng chữ đã gửi (surrounding_text): chờ bao nhiêu mili giây sau phím
 # BackSpace cuối rồi mới chèn chữ mới. Nhiều app (LibreOffice…) áp chữ ngay khi nhận nhưng xếp hàng
@@ -15,7 +24,7 @@ start-in-vietnamese = true
 # 20–30. 0 là không chờ. App đã báo lại đúng thì chèn liền, không chờ.
 backspace-wait-ms = 10
 
-# Nạp KWin script để biết app đang focus (log ghi tên app).
+# Nạp KWin script để biết app đang focus (cần cho preedit-apps, surrounding-delete-apps; log ghi tên app).
 window-tracking = true
 
 # Giả làm fcitx5 trên D-Bus để app X11 (OnlyOffice…) và app dùng module fcitx5 gõ được.
